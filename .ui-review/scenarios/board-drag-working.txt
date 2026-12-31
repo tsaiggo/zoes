@@ -1,6 +1,6 @@
 # With Queued hidden, Working is the folded column immediately beside To do.
 fixture sessions
-env FIXTURE_BOARD=empty CAPTURE_WINDOW=1440x900
+env FIXTURE_BOARD=empty CAPTURE_WINDOW=1200x900
 board
 type Fix the flaky parser test
 click #board-add

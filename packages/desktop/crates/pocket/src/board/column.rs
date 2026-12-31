@@ -16,7 +16,7 @@ impl Board {
         ui::icon_button_sized(id, "plus", 28., TEXT_2).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.focus_composer(window, cx)))
     }
 
-    fn column_head(&self, col: Col, cx: &mut Context<Self>) -> Div {
+    fn column_head(&self, col: Col, compact: bool, cx: &mut Context<Self>) -> Div {
         let taken = if col == Col::Queued { self.busy } else { 0 };
         let note = col_note(col, false, taken, self.tickets.limit);
         let open = matches!(self.menu.as_ref(), Some(Menu::Column { col: current, .. }) if *current == col);
@@ -33,7 +33,7 @@ impl Board {
             .pr(px(6.))
             .flex()
             .items_center()
-            .child(col_heading(col, self.columns[col as usize].len(), note, self.layout))
+            .child(col_heading(col, self.columns[col as usize].len(), note, self.layout).when(compact, |d| d.gap(px(4.))))
             .child(div().flex_1())
             .children(add)
             .child(more)
@@ -78,10 +78,13 @@ impl Board {
             return self.folded_column(col, cx);
         }
         // An automatically folded column still takes drops. Only its hint expands on hover.
-        let folded = layout.fold_empty && self.can_fold_empty(col);
-        let column = if folded { self.folded_column(col, cx) } else { self.open_column(col, layout.col_width, cx) };
+        let width = if self.can_fold_empty(col) { layout.empty_width } else { Some(layout.col_width) };
+        let column = match width {
+            Some(width) => self.open_column(col, width, cx),
+            None => self.folded_column(col, cx),
+        };
         let lifted = self.drag.map(|d| d.from);
-        let message = self.drag.filter(|d| d.over == Some(col)).and_then(|d| drop_note(d.from, col)).map(|(ok, text)| drop_message(ok, text, folded));
+        let message = self.drag.filter(|d| d.over == Some(col)).and_then(|d| drop_note(d.from, col)).map(|(ok, text)| drop_message(ok, text, width.is_none()));
         column
             .relative()
             .when_some(lifted, |d, from| match drop_note(from, col) {
@@ -141,7 +144,8 @@ impl Board {
     }
 
     fn open_column(&self, col: Col, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let empty = self.columns[col as usize].is_empty().then(|| empty_hint(col.hint()));
+        let compact = width < COL_MIN;
+        let empty = self.columns[col as usize].is_empty().then(|| empty_hint(col.hint()).when(compact, |d| d.px(px(8.)).py(px(8.))));
         let cards = list(
             self.lists[col as usize].clone(),
             cx.processor(move |this, ix, _, cx| {
@@ -171,7 +175,7 @@ impl Board {
             .flex_col()
             .rounded(px(COL_RADIUS))
             .bg(FILL_1)
-            .child(self.column_head(col, cx))
+            .child(self.column_head(col, compact, cx))
             .children(empty)
             .child(cards)
     }

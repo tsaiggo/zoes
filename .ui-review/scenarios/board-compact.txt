@@ -1,0 +1,16 @@
+# At laptop width the four empty columns stay open beside the populated To do.
+fixture sessions
+env FIXTURE_BOARD=empty CAPTURE_WINDOW=1440x900
+board
+type Fix the flaky parser test
+click #board-add
+shot board-compact
+move #board-col-2 #board-column-more-2
+move #board-col-5 #board-column-more-5
+# Drag vertically near the card edge, then deliberately drop on the narrower Working.
+hand-pan 540 165 0 150
+move #board-col-0 #ticket-t13
+hand-hold 430 170 215 130
+shot board-compact-working
+hand-release
+move #form-start

@@ -1,6 +1,6 @@
 # Only t1 in To do and t3 in Queued match. The rest of the visible columns fold.
 fixture sessions
-env CAPTURE_WINDOW=1600x900
+env CAPTURE_WINDOW=1500x900
 board
 click #board-search-field
 type ize
