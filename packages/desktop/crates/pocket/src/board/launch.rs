@@ -200,6 +200,27 @@ impl Launch {
     }
 }
 
+fn ticket_pick(last: LaunchPick, draft: &TicketDraft, default_model: &str, default_effort: &str) -> LaunchPick {
+    let mut pick = last.switched(&draft.provider);
+    if !draft.model.is_empty() {
+        if pick.model != draft.model {
+            pick.options.clear();
+        }
+        pick.model = draft.model.clone();
+        pick.effort = draft.effort.clone();
+    } else {
+        if pick.model.is_empty() {
+            pick.model = default_model.to_string();
+        }
+        if !draft.effort.is_empty() {
+            pick.effort = draft.effort.clone();
+        } else if pick.effort.is_empty() {
+            pick.effort = default_effort.to_string();
+        }
+    }
+    pick
+}
+
 fn can_review(t: &Ticket) -> bool {
     t.state == State::Todo || (t.state == State::Live && (t.status == Status::Stopped || t.status == Status::Failed && t.agent_id.is_empty()))
 }
@@ -619,14 +640,8 @@ impl Desktop {
         let folder = first.folder.clone();
         let provider = first.provider.clone();
         let base = first.base.clone();
-        let mut pick = self.last_pick(Some(&folder)).switched(&provider);
         let config = self.store.agents.provider(&provider);
-        if pick.model.is_empty() {
-            pick.model = config.model;
-        }
-        if pick.effort.is_empty() {
-            pick.effort = config.effort;
-        }
+        let pick = ticket_pick(self.last_pick(Some(&folder)), first, &config.model, &config.effort);
         let plan = self.store.agents.plan && self.agents.provider_info(&provider).plan;
         let pairs = drafts
             .into_iter()
@@ -754,6 +769,13 @@ impl Desktop {
             }
             if send && available && enabled {
                 draft.provider = choices.pick.provider.clone();
+                if self.agents.board_model_offered() {
+                    draft.model = choices.pick.model.clone();
+                    draft.effort = choices.pick.effort.clone();
+                } else {
+                    draft.model.clear();
+                    draft.effort.clear();
+                }
                 if let Some(base) = &choices.base {
                     draft.base = base.clone();
                 }
@@ -774,6 +796,10 @@ impl Desktop {
                 if let Some(id) = restarting {
                     self.outbox.local.board_start(&id);
                 } else {
+                    if !self.agents.board_model_offered() {
+                        draft.model.clear();
+                        draft.effort.clear();
+                    }
                     self.outbox.local.board_save(draft, true);
                 }
             }
@@ -806,5 +832,46 @@ impl Desktop {
         if self.screen == crate::desktop::chrome::Screen::Board {
             self.open_preview(id, true, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ticket_pick;
+    use agents::tickets::TicketDraft;
+    use store::LaunchPick;
+
+    fn draft(provider: &str, model: &str, effort: &str) -> TicketDraft {
+        TicketDraft {
+            id: None,
+            title: "T".into(),
+            prompt: "P".into(),
+            provider: provider.into(),
+            model: model.into(),
+            effort: effort.into(),
+            folder: "/app".into(),
+            base: String::new(),
+            priority: 0,
+            labels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ticket_model_and_effort_override_last_pick_and_settings() {
+        let last = LaunchPick { provider: "claude".into(), model: "sonnet".into(), effort: "low".into(), ..LaunchPick::default() };
+        let pick = ticket_pick(last.clone(), &draft("claude", "opus", "max"), "haiku", "medium");
+        assert_eq!((pick.provider.as_str(), pick.model.as_str(), pick.effort.as_str()), ("claude", "opus", "max"));
+
+        let pick = ticket_pick(last.clone(), &draft("claude", "haiku", ""), "sonnet", "high");
+        assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("haiku", ""));
+
+        let pick = ticket_pick(last, &draft("claude", "sonnet", ""), "haiku", "high");
+        assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("sonnet", ""));
+
+        let pick = ticket_pick(LaunchPick::default(), &draft("claude", "", ""), "sonnet", "medium");
+        assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("sonnet", "medium"));
+
+        let pick = ticket_pick(LaunchPick::default(), &draft("claude", "", "high"), "sonnet", "low");
+        assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("sonnet", "high"));
     }
 }

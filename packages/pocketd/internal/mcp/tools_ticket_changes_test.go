@@ -211,17 +211,31 @@ func TestChatTicketLaunchChoicesReachTheScheduler(t *testing.T) {
 	f.ok(t, "zoes_ticket_save", `{"prompt":"one","start":true,"model":"opus","effort":"high","plan":true}`)
 	n := f.add(t, "api", "two")
 	f.ok(t, "zoes_ticket_set", fmt.Sprintf(`{"numbers":[%d],"action":"start","model":"opus","effort":"high","plan":true}`, n))
+	saved := f.ok(t, "zoes_ticket_save", `{"prompt":"three","model":"sonnet","effort":"medium"}`)
+	if saved["model"] != "sonnet" || saved["effort"] != "medium" {
+		t.Fatalf("saved draft: %v", saved)
+	}
+	three := int64(saved["number"].(float64))
+	switched := f.ok(t, "zoes_ticket_save", fmt.Sprintf(`{"number":%d,"model":"haiku"}`, three))
+	if switched["model"] != "haiku" || switched["effort"] != nil {
+		t.Fatalf("model switch should clear effort: %v", switched)
+	}
+	f.ok(t, "zoes_ticket_save", fmt.Sprintf(`{"number":%d,"model":"sonnet","effort":"medium"}`, three))
+	f.ok(t, "zoes_ticket_set", fmt.Sprintf(`{"numbers":[%d],"action":"start"}`, three))
 	claimed := b.Claim(time.Now())
-	if len(claimed) != 2 {
+	if len(claimed) != 3 {
 		t.Fatal(claimed)
 	}
-	for _, x := range claimed {
+	for _, x := range claimed[:2] {
 		spec := board.Spec(x, "request")
 		if !spec.Plan || spec.Effort != "high" || spec.Model != "opus" || spec.Access != "ask" {
 			t.Errorf("launch: %+v", spec)
 		}
 	}
-	for _, args := range []string{`{"prompt":"test","model":"opus"}`, `{"prompt":"test","start":true,"agent":"codex","plan":true}`, `{"prompt":"test","start":true,"effort":"invalid"}`, `{"prompt":"test","start":true,"model":"--bad"}`} {
+	if spec := board.Spec(claimed[2], "request"); spec.Model != "sonnet" || spec.Effort != "medium" || spec.Access != "ask" {
+		t.Errorf("saved ticket launch: %+v", spec)
+	}
+	for _, args := range []string{`{"prompt":"test","plan":true}`, `{"prompt":"test","effort":"invalid"}`, `{"prompt":"test","model":"--bad"}`, `{"prompt":"test","start":true,"agent":"codex","plan":true}`, `{"prompt":"test","start":true,"effort":"invalid"}`, `{"prompt":"test","start":true,"model":"--bad"}`} {
 		if sc, failed := f.call(t, "zoes_ticket_save", args); !failed {
 			t.Errorf("accepted %s: %v", args, sc)
 		}
