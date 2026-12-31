@@ -25,6 +25,9 @@ const CapBoardPick = "board-pick.v1"
 // CapBoardLabels: board.label makes a label, and the board snapshot lists them with their colors.
 const CapBoardLabels = "board-labels.v1"
 
+// CapBoardModel: tickets carry model and effort choices saved before they start.
+const CapBoardModel = "board-model.v1"
+
 // PickColumns are the statuses board.pick takes, as the desktop names its columns.
 var PickColumns = []string{"needsYou", "inReview", "working", "queued", TicketTodo, "done", "merged"}
 
@@ -127,7 +130,10 @@ type Ticket struct {
 	Title    string `json:"title"`
 	Prompt   string `json:"prompt"`
 	Provider string `json:"provider"`
-	Folder   string `json:"folder"`
+	// Model and Effort start the ticket's session; empty leaves them to the agent.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	Folder string `json:"folder"`
 	// Base is the branch its Worktree starts from; empty is the project's default.
 	Base  string `json:"base,omitempty"`
 	State string `json:"state"`
@@ -204,11 +210,16 @@ func (t Ticket) RunPrompt() string {
 	return strings.Join(parts, "\n\n")
 }
 
+func validModelOrEffort(s string) bool {
+	return s == "" || (!strings.HasPrefix(s, "-") && len(s) <= 128 && strings.TrimSpace(s) == s)
+}
+
 // Valid is what a client's board.save must satisfy.
 func (t Ticket) Valid() bool {
 	title := utf8.RuneCountInString(strings.TrimSpace(t.Title))
 	return title >= 1 && title <= MaxTicketTitle && strings.TrimSpace(t.Prompt) != "" && len(t.Prompt) <= MaxPrompt &&
-		providers.Get(t.Provider) != nil && t.Folder != "" && !strings.HasPrefix(t.Base, "-") &&
+		providers.Get(t.Provider) != nil && validModelOrEffort(t.Model) && validModelOrEffort(t.Effort) &&
+		t.Folder != "" && !strings.HasPrefix(t.Base, "-") &&
 		t.Priority >= 0 && t.Priority <= MaxTicketPriority && validLabels(t.Labels) && t.Run.valid() && len(t.RunPrompt()) <= MaxPrompt
 }
 
@@ -281,7 +292,7 @@ func NewBoard(tickets []Ticket, limit int, labels []BoardLabel) Board {
 }
 
 func decodeTicket(raw json.RawMessage, dst **Ticket) bool {
-	f, ok := strictObject(raw, "id", "title", "prompt", "provider", "folder", "base", "priority", "labels", "run")
+	f, ok := strictObject(raw, "id", "title", "prompt", "provider", "model", "effort", "folder", "base", "priority", "labels", "run")
 	if !ok {
 		return false
 	}

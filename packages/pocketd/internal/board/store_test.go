@@ -482,7 +482,7 @@ func TestEveryFieldOfEveryTicketSurvivesARestart(t *testing.T) {
 	db := newDB(t)
 	s := open(t, db)
 	a := saved(t, s, "a", true)
-	b, err := s.Save(proto.Ticket{Title: "b", Prompt: "do b", Provider: "claude", Folder: abs("/other"), Base: "main", Priority: 2, Labels: []string{"Bug", "Docs"}}, false, at)
+	b, err := s.Save(proto.Ticket{Title: "b", Prompt: "do b", Provider: "claude", Model: "opus", Effort: "high", Folder: abs("/other"), Base: "main", Priority: 2, Labels: []string{"Bug", "Docs"}}, false, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,5 +673,87 @@ func TestAddingALabelWakesBoardReaders(t *testing.T) {
 	case <-changed:
 	default:
 		t.Fatal("no label notification")
+	}
+}
+
+func TestTicketModelAndEffortAreValidatedEditedAndStarted(t *testing.T) {
+	db := newDB(t)
+	s := open(t, db)
+	bad := draft("bad effort")
+	bad.Effort = "invalid"
+	if _, err := s.Save(bad, false, at); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("accepted bad effort: %v", err)
+	}
+	d := draft("with model")
+	d.Model, d.Effort = "opus", "high"
+	created, err := s.Save(d, false, at)
+	if err != nil || created.Model != "opus" || created.Effort != "high" {
+		t.Fatalf("got %+v, %v", created, err)
+	}
+	s = open(t, db)
+	reloaded := got(t, s, created.ID)
+	if reloaded.Model != "opus" || reloaded.Effort != "high" {
+		t.Fatalf("after reload: %+v", reloaded)
+	}
+	reloaded.Model, reloaded.Effort = "sonnet", "medium"
+	edited, err := s.Save(reloaded, false, at.Add(time.Second))
+	if err != nil || edited.Model != "sonnet" || edited.Effort != "medium" {
+		t.Fatalf("after edit: %+v, %v", edited, err)
+	}
+	if err := s.Start(edited.ID, at.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed := s.Claim(at.Add(3 * time.Second))
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %+v", claimed)
+	}
+	if spec := Spec(claimed[0], "request"); spec.Model != "sonnet" || spec.Effort != "medium" {
+		t.Fatalf("spec %+v", spec)
+	}
+	late := claimed[0]
+	late.Model = "haiku"
+	if _, err := s.Save(late, false, at.Add(4*time.Second)); !errors.Is(err, ErrStarted) {
+		t.Fatalf("started edit: %v", err)
+	}
+}
+
+func TestKeepModelPreservesModelAndEffortForOlderClients(t *testing.T) {
+	s := openNew(t)
+	d := draft("with model")
+	d.Model, d.Effort = "opus", "high"
+	created, err := s.Save(d, false, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := created
+	legacy.Title, legacy.Model, legacy.Effort = "renamed", "", ""
+	kept, err := s.Edit("", nil, at.Add(time.Second)).KeepModel().Save(legacy, false, nil)
+	if err != nil || kept.Title != "renamed" || kept.Model != "opus" || kept.Effort != "high" {
+		t.Fatalf("todo edit lost model: %+v, %v", kept, err)
+	}
+	if err := s.Start(kept.ID, at.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claimed := s.Claim(at.Add(3 * time.Second))
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %+v", claimed)
+	}
+	started := claimed[0]
+	started.Priority, started.Model, started.Effort = 2, "", ""
+	updated, err := s.Edit("", nil, at.Add(4*time.Second)).KeepModel().Save(started, false, nil)
+	if err != nil || updated.Priority != 2 || updated.Model != "opus" || updated.Effort != "high" {
+		t.Fatalf("started priority edit failed: %+v, %v", updated, err)
+	}
+	// Switching providers from an older client still clears the old provider's model/effort.
+	other := draft("switch agent")
+	other.Model, other.Effort = "opus", "high"
+	created2, err := s.Save(other, false, at.Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created2.Provider, created2.Model, created2.Effort = "codex", "", ""
+	switched, err := s.Edit("", nil, at.Add(6*time.Second)).KeepModel().Save(created2, false, nil)
+	if err != nil || switched.Provider != "codex" || switched.Model != "" || switched.Effort != "" {
+		t.Fatalf("provider switch kept stale model: %+v, %v", switched, err)
 	}
 }

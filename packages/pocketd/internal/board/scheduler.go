@@ -62,9 +62,18 @@ func Spec(t proto.Ticket, requestID string) proto.LaunchSpec {
 	if t.Worktree != "" {
 		checkout = proto.Checkout{Worktree: t.Worktree}
 	}
-	s := proto.LaunchSpec{Project: t.Folder, Checkout: checkout, Provider: t.Provider, Access: "settings", Prompt: t.RunPrompt(), Chat: providers.Get(t.Provider).OnlyChats()}
+	s := proto.LaunchSpec{Project: t.Folder, Checkout: checkout, Provider: t.Provider, Model: t.Model, Effort: t.Effort, Access: "settings", Prompt: t.RunPrompt(), Chat: providers.Get(t.Provider).OnlyChats()}
 	if r := t.Run; r != nil {
-		s.Model, s.Effort, s.Access, s.Plan, s.Options = r.Model, r.Effort, cmp.Or(r.Access, "settings"), r.Plan, r.Options
+		if r.Model != "" {
+			s.Model = r.Model
+			if r.Model != t.Model {
+				s.Effort = ""
+			}
+		}
+		if r.Effort != "" {
+			s.Effort = r.Effort
+		}
+		s.Access, s.Plan, s.Options = cmp.Or(r.Access, "settings"), r.Plan, r.Options
 		if r.Local {
 			s.Checkout = proto.Checkout{Local: "board-" + t.ID}
 		} else if t.Worktree == "" {

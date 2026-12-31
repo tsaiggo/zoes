@@ -192,6 +192,21 @@ func TestATitleGivenBeatsThePrompt(t *testing.T) {
 	}
 }
 
+func TestTicketModelAndEffortParseAndEdit(t *testing.T) {
+	got, err := ticketFor(twoProjects, filepath.FromSlash("/code/web"), newTicket{provider: "claude", model: "opus", effort: "high", prompt: "Fix it"})
+	if err != nil || got.Model != "opus" || got.Effort != "high" {
+		t.Fatalf("create: got = %+v, err = %v", got, err)
+	}
+	edited, err := editTicket(got, map[string]string{"model": "sonnet", "effort": "medium"})
+	if err != nil || edited.Model != "sonnet" || edited.Effort != "medium" {
+		t.Fatalf("edit model/effort: got = %+v, err = %v", edited, err)
+	}
+	switched, err := editTicket(edited, map[string]string{"provider": "codex"})
+	if err != nil || switched.Provider != "codex" || switched.Model != "" || switched.Effort != "" {
+		t.Fatalf("switch provider clears model/effort: got = %+v, err = %v", switched, err)
+	}
+}
+
 func TestATicketNeedsAPromptAKnownAgentAndAShortEnoughTitle(t *testing.T) {
 	for _, n := range []newTicket{
 		{provider: "claude", prompt: "   "},
