@@ -406,45 +406,19 @@ pub(crate) fn tab_count(tickets: &[Ticket], tab: Tab, show_closed: bool) -> usiz
     tickets.iter().filter(|t| on_page(shown(t), tab, show_closed)).count()
 }
 
-pub(crate) const COL_MIN: f32 = 264.;
-const EMPTY_COL_MIN: f32 = 144.;
-pub(crate) const COL_DEFAULT: f32 = 292.;
-pub(crate) const COL_MAX: f32 = 360.;
+const COL_MIN: f32 = 216.;
+const COL_MAX: f32 = 360.;
 pub(crate) const FOLDED_COL_W: f32 = 60.;
-pub(crate) const HIDDEN_COL_W: f32 = 200.;
 pub(crate) const COL_GAP: f32 = 10.;
 pub(crate) const BOARD_PAD_X: f32 = 16.;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct ColumnsLayout {
-    pub(crate) col_width: f32,
-    /// None folds empty columns that the user hasn't explicitly opened.
-    pub(crate) empty_width: Option<f32>,
-}
-
-/// Share space equally when possible. Before folding empty columns, narrow them
-/// so columns with tickets can keep their minimum readable width.
-pub(crate) fn columns_layout(viewport_width: f32, open: usize, empty_foldable: usize, manual_folded: usize, has_hidden: bool) -> ColumnsLayout {
-    let hidden_w = if has_hidden { HIDDEN_COL_W } else { 0. };
-    let total_items = open + empty_foldable + manual_folded + usize::from(has_hidden);
-    let gaps = total_items.saturating_sub(1) as f32 * COL_GAP;
-    let available = viewport_width - 2. * BOARD_PAD_X - hidden_w - gaps - manual_folded as f32 * FOLDED_COL_W;
-
-    if empty_foldable > 0 {
-        let share = (available / (open + empty_foldable) as f32).floor().min(COL_MAX);
-        if share >= COL_MIN {
-            return ColumnsLayout { col_width: share, empty_width: Some(share) };
-        }
-        let empty_width = ((available - open as f32 * COL_MIN) / empty_foldable as f32).floor();
-        if empty_width >= EMPTY_COL_MIN {
-            return ColumnsLayout { col_width: COL_MIN, empty_width: Some(empty_width) };
-        }
-    }
-
-    // If even the populated columns don't fit, keep the usual width and scroll.
-    let share = ((available - empty_foldable as f32 * FOLDED_COL_W) / open.max(1) as f32).floor();
-    let col_width = if share < COL_MIN { COL_DEFAULT } else { share.min(COL_MAX) };
-    ColumnsLayout { col_width, empty_width: None }
+/// Every open column gets the same width, even when a ticket changes columns.
+/// Once they reach the minimum the Board scrolls horizontally.
+pub(crate) fn column_width(viewport_width: f32, visible: usize, folded: usize) -> f32 {
+    let gaps = visible.saturating_sub(1) as f32 * COL_GAP;
+    let available = viewport_width - 2. * BOARD_PAD_X - gaps - folded as f32 * FOLDED_COL_W;
+    let open = visible.saturating_sub(folded).max(1);
+    (available / open as f32).floor().clamp(COL_MIN, COL_MAX)
 }
 
 /// The columns the Board draws, then those it lists as hidden: what was folded away, Closed unless shown, and Queued and Merged while empty. Only All tickets lists them.
@@ -1379,26 +1353,29 @@ mod tests {
     }
 
     #[test]
-    fn columns_layout_narrows_empty_columns_before_folding_them() {
-        // With the sidebar visible, a 1440px window leaves 1154px for the Board.
-        assert_eq!(columns_layout(1154., 1, 4, 0, true), ColumnsLayout { col_width: 264., empty_width: Some(152.) });
-        // At the two boundaries, the last pixel decides whether all five columns fit.
-        assert_eq!(columns_layout(1121., 1, 4, 0, true), ColumnsLayout { col_width: COL_MAX, empty_width: None });
-        assert_eq!(columns_layout(1122., 1, 4, 0, true), ColumnsLayout { col_width: COL_MIN, empty_width: Some(144.) });
-        assert_eq!(columns_layout(1601., 1, 4, 0, true), ColumnsLayout { col_width: COL_MIN, empty_width: Some(263.) });
-        assert_eq!(columns_layout(1602., 1, 4, 0, true), ColumnsLayout { col_width: COL_MIN, empty_width: Some(COL_MIN) });
-        assert_eq!(columns_layout(1634., 1, 4, 0, true), ColumnsLayout { col_width: 270., empty_width: Some(270.) });
-        assert_eq!(columns_layout(2114., 1, 4, 0, true), ColumnsLayout { col_width: COL_MAX, empty_width: Some(COL_MAX) });
+    fn a_ticket_entering_an_empty_column_keeps_the_same_layout() {
+        let mut columns = Columns::default();
+        columns[Col::Todo as usize].push(0);
+        let layout = |columns: &Columns| {
+            let (shown, _) = board_cols(columns, Tab::All, false, &FOLDED);
+            let width = column_width(1154., shown.len(), 0);
+            (shown, width)
+        };
+        let before = layout(&columns);
+        assert_eq!(before.1, 216.);
+        columns[Col::Working as usize].push(1);
+        assert_eq!(layout(&columns), before);
     }
 
     #[test]
-    fn columns_layout_reserves_manual_folds_and_keeps_tickets_readable() {
-        // Two populated or explicitly opened columns, two empty ones and a manual fold.
-        assert_eq!(columns_layout(960., 2, 2, 1, false), ColumnsLayout { col_width: COL_MIN, empty_width: Some(150.) });
-        assert_eq!(columns_layout(1180., 7, 0, 0, false).col_width, COL_DEFAULT);
-        assert_eq!(columns_layout(1180., 4, 0, 0, false).col_width, 279.);
-        assert_eq!(columns_layout(342., 0, 2, 0, false).empty_width, Some(150.));
-        assert_eq!(columns_layout(240., 0, 2, 0, false).empty_width, None);
+    fn column_width_reserves_manual_folds_and_scrolls_at_the_readable_minimum() {
+        assert_eq!(column_width(914., 5, 0), 216.);
+        assert_eq!(column_width(1154., 6, 0), 216.);
+        assert_eq!(column_width(1154., 5, 1), 255.);
+        assert_eq!(column_width(1634., 5, 0), 312.);
+        assert_eq!(column_width(2114., 5, 0), 360.);
+        assert!(column_width(0., 0, 0).is_finite());
+        assert!(column_width(1154., 5, 5).is_finite());
     }
 
     #[test]

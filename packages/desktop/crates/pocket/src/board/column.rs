@@ -1,5 +1,5 @@
 use super::card::DragTicket;
-use super::logic::{COL_MIN, Choice, Col, ColumnsLayout, FOLDED_COL_W, Slot, Tab, col_note, drag_moved, drop_note, set_away};
+use super::logic::{Choice, Col, FOLDED_COL_W, Slot, Tab, col_note, drag_moved, drop_note, set_away};
 use super::parts::{col_heading, status_glyph};
 use super::{Board, BoardEvent, Menu};
 use agents::tickets::Status;
@@ -18,7 +18,7 @@ impl Board {
 
     fn column_head(&self, col: Col, compact: bool, cx: &mut Context<Self>) -> Div {
         let taken = if col == Col::Queued { self.busy } else { 0 };
-        let note = col_note(col, false, taken, self.tickets.limit);
+        let note = if compact { None } else { col_note(col, false, taken, self.tickets.limit) };
         let open = matches!(self.menu.as_ref(), Some(Menu::Column { col: current, .. }) if *current == col);
         let more = ui::popover_trigger(
             ui::icon_button_sized(("board-column-more", col as usize), "more", 28., TEXT_2),
@@ -69,22 +69,13 @@ impl Board {
         )
     }
 
-    pub(super) fn can_fold_empty(&self, col: Col) -> bool {
-        self.columns[col as usize].is_empty() && !self.unfolded[col as usize]
-    }
-
-    pub(super) fn board_column(&self, col: Col, layout: ColumnsLayout, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn board_column(&self, col: Col, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         if self.collapsed[col as usize] {
             return self.folded_column(col, cx);
         }
-        // An automatically folded column still takes drops. Only its hint expands on hover.
-        let width = if self.can_fold_empty(col) { layout.empty_width } else { Some(layout.col_width) };
-        let column = match width {
-            Some(width) => self.open_column(col, width, cx),
-            None => self.folded_column(col, cx),
-        };
+        let column = self.open_column(col, width, cx);
         let lifted = self.drag.map(|d| d.from);
-        let message = self.drag.filter(|d| d.over == Some(col)).and_then(|d| drop_note(d.from, col)).map(|(ok, text)| drop_message(ok, text, width.is_none()));
+        let message = self.drag.filter(|d| d.over == Some(col)).and_then(|d| drop_note(d.from, col)).map(|(ok, text)| drop_message(ok, text));
         column
             .relative()
             .when_some(lifted, |d, from| match drop_note(from, col) {
@@ -102,7 +93,9 @@ impl Board {
             })
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DragTicket>, _, cx| {
                 // DragMoveEvent includes the part of a column clipped by the ticket preview.
-                let inside = e.bounds.contains(&e.event.position) && this.columns_scroll.bounds().contains(&e.event.position);
+                let inside = e.bounds.contains(&e.event.position)
+                    && this.columns_scroll.bounds().contains(&e.event.position)
+                    && !matches!(this.menu, Some(Menu::HiddenColumns { .. }));
                 if let Some(drag) = drag_moved(this.drag, e.drag(cx).from, col, inside) {
                     this.drag = Some(drag);
                     cx.notify();
@@ -138,13 +131,12 @@ impl Board {
             .child(div().w_full().text_center().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT_2).child(name))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.collapsed[col as usize] = false;
-                this.unfolded[col as usize] = true;
                 cx.emit(BoardEvent::Changed);
             }))
     }
 
     fn open_column(&self, col: Col, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let compact = width < COL_MIN;
+        let compact = width < 264.;
         let empty = self.columns[col as usize].is_empty().then(|| empty_hint(col.hint()).when(compact, |d| d.px(px(8.)).py(px(8.))));
         let cards = list(
             self.lists[col as usize].clone(),
@@ -182,7 +174,7 @@ impl Board {
 }
 
 /// Said at a column's foot while a ticket hovers it.
-fn drop_message(ok: bool, text: &'static str, folded: bool) -> Div {
+fn drop_message(ok: bool, text: &'static str) -> Div {
     let body = div()
         .px(px(10.))
         .py(px(8.))
@@ -201,10 +193,5 @@ fn drop_message(ok: bool, text: &'static str, folded: bool) -> Div {
     } else {
         body.child(icon("x", 12., FAILED_TEXT)).child(label.child(i18n::tf("Can’t drop here · {}", &[text])))
     };
-    let foot = div().absolute().left(px(8.)).right(px(8.)).bottom(px(8.));
-    if folded {
-        foot.child(deferred(anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(body.w(px(COL_MIN)))))
-    } else {
-        foot.child(body)
-    }
+    div().absolute().left(px(8.)).right(px(8.)).bottom(px(8.)).child(body)
 }

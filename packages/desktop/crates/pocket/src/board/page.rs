@@ -1,6 +1,6 @@
 use super::Board;
-use super::Layout;
-use super::logic::{BOARD_PAD_X, Body, COL_GAP, body, columns_layout};
+use super::logic::{BOARD_PAD_X, Body, COL_GAP, body, column_width};
+use super::{Layout, Menu};
 use crate::desktop::chrome::Overlay;
 use crate::desktop::{Desktop, caption};
 use crate::lightbox::Gallery as _;
@@ -25,6 +25,12 @@ impl Board {
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.drag = None;
+            if matches!(self.menu, Some(Menu::HiddenColumns { drag_trigger: Some(_) })) {
+                self.menu = None;
+            }
+        }
         if crate::util::language_changed(&mut self.placeholder_locale) {
             for (input, english) in [(&self.search, "Search tickets"), (&self.filter_search, "Add filter…")] {
                 input.update(cx, |s, cx| s.set_placeholder(i18n::t(english), window, cx));
@@ -63,23 +69,9 @@ impl Render for Board {
                     .into_any_element(),
                 Body::Columns if self.groups.active() => self.board_group_columns(self.board_width(window), cx).into_any_element(),
                 Body::Columns => {
-                    if !cx.has_active_drag() {
-                        self.drag = None;
-                    }
-                    // A drag must not move a drop target under the pointer, even when the empty column
-                    // is to the left of the ticket being dragged.
-                    let (mut open, mut empty_foldable, mut manual_folded) = (0usize, 0usize, 0usize);
-                    for &col in &self.shown {
-                        if self.collapsed[col as usize] {
-                            manual_folded += 1;
-                        } else if self.can_fold_empty(col) {
-                            empty_foldable += 1;
-                        } else {
-                            open += 1;
-                        }
-                    }
-                    let layout = columns_layout(self.board_width(window), open, empty_foldable, manual_folded, !self.away.is_empty());
-                    let columns: Vec<_> = self.shown.iter().map(|&col| self.board_column(col, layout, cx)).collect();
+                    let folded = self.shown.iter().filter(|&&col| self.collapsed[col as usize]).count();
+                    let width = column_width(self.board_width(window), self.shown.len(), folded);
+                    let columns: Vec<_> = self.shown.iter().map(|&col| self.board_column(col, width, cx)).collect();
                     div()
                         .id("board-columns")
                         .flex_1()
@@ -92,7 +84,6 @@ impl Render for Board {
                         .flex()
                         .gap(px(COL_GAP))
                         .children(columns)
-                        .children(self.hidden_columns(cx))
                         .into_any_element()
                 }
                 Body::List => self.board_list(cx).into_any_element(),
@@ -100,7 +91,7 @@ impl Render for Board {
             }
         };
         let area = div().relative().flex_1().min_h_0().flex().flex_col().child(main).children(self.board_toast(cx)).children(self.bulk_bar(cx));
-        page.child(self.board_tabs(cx))
+        page.child(self.board_tabs(self.board_width(window), cx))
             .children(self.active_filters(cx))
             .child(area)
             .children(self.card_menu(cx))

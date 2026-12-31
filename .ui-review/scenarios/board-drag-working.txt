@@ -1,13 +1,18 @@
-# With Queued hidden, Working is the folded column immediately beside To do.
+# At narrow widths, scroll to the last column and back without folding empty columns.
 fixture sessions
 env FIXTURE_BOARD=empty CAPTURE_WINDOW=1200x900
 board
 type Fix the flaky parser test
 click #board-add
-hand-pan 620 165 0 20
+shot board-narrow
+scroll 625 109 -800 0
+move #board-col-5 #board-column-more-5
+shot board-narrow-end
+scroll 625 109 800 0
+hand-pan 485 165 0 20
 move #board-col-0 #ticket-t13
-# A deliberate drop on the folded column opens Review.
-hand-hold 475 170 220 150
+# A deliberate drop on Working opens Review.
+hand-hold 410 170 220 150
 shot board-drag-working
 hand-release
 move #form-start

@@ -253,7 +253,7 @@ impl Board {
             .when(compact, |d| d.bg(FILL_1).border_b_1().border_color(HAIRLINE))
             .children(fold)
             .children(Self::group_icon(&key))
-            .child(div().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::NORMAL).child(self.group_name(&key)))
+            .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::NORMAL).child(self.group_name(&key)))
             .child(div().text_size(px(12.)).line_height(px(16.)).text_color(TEXT_3).child(group.slots.len().to_string()))
             .child(div().flex_1())
             .child(self.group_add(i, &key, cx))
@@ -332,10 +332,12 @@ impl Board {
         )
     }
 
-    pub(super) fn board_group_columns(&self, viewport_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible: Vec<_> = self.groups.visible().collect();
-        let hidden: Vec<_> = self
-            .groups
+    pub(super) fn hidden_group_count(&self) -> usize {
+        self.groups.items.iter().filter(|g| self.groups.hidden.contains(&g.key)).count()
+    }
+
+    pub(super) fn hidden_group_rows(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        self.groups
             .items
             .iter()
             .enumerate()
@@ -345,6 +347,7 @@ impl Board {
                 div()
                     .id(("board-group-restore", i))
                     .h(px(28.))
+                    .flex_none()
                     .px(px(8.))
                     .rounded(px(8.))
                     .flex()
@@ -355,18 +358,22 @@ impl Board {
                     .text_color(TEXT_2)
                     .hover(|s| s.bg(FILL_2))
                     .children(Self::group_icon(&key))
-                    .child(self.group_name(&key))
-                    .child(div().flex_1())
+                    .child(div().min_w_0().flex_1().truncate().child(self.group_name(&key)))
                     .child(g.slots.len().to_string())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.groups.hidden.remove(&key);
+                        cx.emit(BoardEvent::CloseMenus);
                         cx.emit(BoardEvent::Changed);
                     }))
             })
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn board_group_columns(&self, viewport_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible: Vec<_> = self.groups.visible().collect();
         let folded = visible.iter().filter(|(_, g)| self.groups.folded.contains(&g.key)).count();
-        let layout = super::logic::columns_layout(viewport_width, visible.len() - folded, 0, folded, !hidden.is_empty());
-        let columns: Vec<_> = visible.into_iter().map(|(i, g)| self.group_column(i, g, layout.col_width, cx)).collect();
+        let width = super::logic::column_width(viewport_width, visible.len(), folded);
+        let columns: Vec<_> = visible.into_iter().map(|(i, g)| self.group_column(i, g, width, cx)).collect();
         div()
             .id("board-group-columns")
             .flex_1()
@@ -379,16 +386,5 @@ impl Board {
             .flex()
             .gap(px(super::logic::COL_GAP))
             .children(columns)
-            .children((!hidden.is_empty()).then(|| {
-                div()
-                    .w(px(super::logic::HIDDEN_COL_W))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .p(px(6.))
-                    .child(div().px(px(8.)).py(px(4.)).text_size(px(12.)).text_color(TEXT_3).child(i18n::t("Hidden columns")))
-                    .children(hidden)
-            }))
     }
 }
