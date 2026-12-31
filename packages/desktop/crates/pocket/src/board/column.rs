@@ -1,8 +1,9 @@
 use super::card::DragTicket;
-use super::logic::{Choice, Col, Slot, Tab, col_note, drag_moved, drop_note, set_away};
+use super::logic::{Choice, Col, FOLDED_COL_W, Slot, Tab, col_note, drag_moved, drop_note, set_away};
 use super::parts::{col_heading, status_glyph};
 use super::{Board, BoardEvent, Menu};
 use agents::tickets::Status;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use theme::*;
@@ -68,19 +69,21 @@ impl Board {
         )
     }
 
-    pub(super) fn board_column(&mut self, col: Col, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn board_column(&mut self, col: Col, width: f32, fold_empty: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         if !cx.has_active_drag() {
             self.drag = None;
         }
-        // An empty column folds, except while a ticket is dragged, so it can still take the drop.
-        let empty_fold = self.columns[col as usize].is_empty() && !self.unfolded[col as usize] && !cx.has_active_drag();
+        // An empty column folds when space is tight, except while a ticket is dragged so it can take the drop.
+        let empty_fold = fold_empty && self.columns[col as usize].is_empty() && !self.unfolded[col as usize] && !cx.has_active_drag();
         if self.collapsed[col as usize] || empty_fold {
+            let name = i18n::t(col.name());
             return div()
                 .id(("board-folded-column", col as usize))
-                .w(px(40.))
+                .w(px(FOLDED_COL_W))
                 .h_full()
                 .flex_none()
                 .pt(px(12.))
+                .px(px(4.))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -89,9 +92,10 @@ impl Board {
                 .bg(FILL_1)
                 .hover(|s| s.bg(FILL_2))
                 .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
                 .child(status_glyph(col, Status::None))
                 .child(div().text_size(px(12.)).text_color(TEXT_3).child(self.columns[col as usize].len().to_string()))
-                .child(div().px(px(3.)).text_center().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT_2).child(i18n::t(col.name())))
+                .child(div().w_full().text_center().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT_2).child(name))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.collapsed[col as usize] = false;
                     this.unfolded[col as usize] = true;
@@ -124,7 +128,7 @@ impl Board {
         .pt(px(2.));
         div()
             .id(("board-col", col as usize))
-            .w(px(292.))
+            .w(px(width))
             .h_full()
             .flex()
             .flex_none()

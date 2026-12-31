@@ -260,19 +260,35 @@ impl Board {
             .children(more)
     }
 
-    fn group_column(&self, i: usize, group: &Group, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn group_column(&self, i: usize, group: &Group, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = group.key.clone();
         let column = div().id(("board-group-column", i)).h_full().flex().flex_none().flex_col().rounded(px(14.)).bg(FILL_1);
         if self.groups.folded.contains(&key) {
+            let name = self.group_name(&key);
+            let tip = name.clone();
             return column
-                .w(px(40.))
+                .w(px(super::logic::FOLDED_COL_W))
                 .py(px(12.))
+                .px(px(4.))
                 .items_center()
                 .gap(px(8.))
+                .hover(|s| s.bg(FILL_2))
                 .cursor_pointer()
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .children(Self::group_icon(&key))
                 .child(div().text_size(px(12.)).text_color(TEXT_3).child(group.slots.len().to_string()))
-                .child(div().text_size(px(11.)).text_color(TEXT_3).text_center().child(self.group_name(&key)))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .line_clamp(2)
+                        .text_size(px(10.5))
+                        .line_height(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(TEXT_2)
+                        .text_center()
+                        .child(name),
+                )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.groups.folded.remove(&key);
                     cx.emit(BoardEvent::Changed);
@@ -286,7 +302,7 @@ impl Board {
         )
         .flex_1()
         .w_full();
-        column.w(px(292.)).child(self.group_header(i, false, cx)).child(cards)
+        column.w(px(width)).child(self.group_header(i, false, cx)).child(cards)
     }
 
     pub(super) fn group_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -316,8 +332,8 @@ impl Board {
         )
     }
 
-    pub(super) fn board_group_columns(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let columns: Vec<_> = self.groups.visible().map(|(i, g)| self.group_column(i, g, cx)).collect();
+    pub(super) fn board_group_columns(&self, viewport_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible: Vec<_> = self.groups.visible().collect();
         let hidden: Vec<_> = self
             .groups
             .items
@@ -348,21 +364,24 @@ impl Board {
                     }))
             })
             .collect();
+        let folded = visible.iter().filter(|(_, g)| self.groups.folded.contains(&g.key)).count();
+        let layout = super::logic::columns_layout(viewport_width, visible.len() - folded, 0, folded, !hidden.is_empty());
+        let columns: Vec<_> = visible.into_iter().map(|(i, g)| self.group_column(i, g, layout.col_width, cx)).collect();
         div()
             .id("board-group-columns")
             .flex_1()
             .min_h_0()
             .overflow_x_scroll()
             .track_scroll(&self.columns_scroll)
-            .px(px(16.))
+            .px(px(super::logic::BOARD_PAD_X))
             .pt(px(2.))
             .pb(px(16.))
             .flex()
-            .gap(px(10.))
+            .gap(px(super::logic::COL_GAP))
             .children(columns)
             .children((!hidden.is_empty()).then(|| {
                 div()
-                    .w(px(200.))
+                    .w(px(super::logic::HIDDEN_COL_W))
                     .flex_none()
                     .flex()
                     .flex_col()

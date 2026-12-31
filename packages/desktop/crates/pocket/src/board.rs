@@ -967,6 +967,7 @@ impl Desktop {
             can_save_view: views::can_save_view(views, &b.filters),
             composer_repo: self.folder_is_repo(&b.composer.picks.values.folder),
             pick_offered: self.agents.board_pick_offered(),
+            beside: self.lead_width(cx),
             detail: self.board_detail(b.detail_ticket_id()),
         }
     }

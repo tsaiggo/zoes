@@ -1,5 +1,5 @@
 use super::card::DragTicket;
-use super::logic::{Col, set_away};
+use super::logic::{Col, HIDDEN_COL_W, set_away};
 use super::parts::status_glyph;
 use super::{Board, BoardEvent};
 use agents::tickets::Status;
@@ -46,7 +46,7 @@ impl Board {
         (!away.is_empty()).then(|| {
             let rows: Vec<_> = away.iter().map(|c| self.hidden_row(*c, cx)).collect();
             div()
-                .w(px(200.))
+                .w(px(HIDDEN_COL_W))
                 .flex()
                 .flex_none()
                 .flex_col()

@@ -1,12 +1,27 @@
 use super::Board;
 use super::Layout;
-use super::logic::{Body, body};
+use super::logic::{BOARD_PAD_X, Body, COL_GAP, body, columns_layout};
 use crate::desktop::chrome::Overlay;
 use crate::desktop::{Desktop, caption};
 use crate::lightbox::Gallery as _;
+use crate::panels::CARD_FRAME;
 use gpui_kit::base::{h_resizable, resizable_panel};
 use gpui_kit::*;
 use theme::*;
+
+impl Board {
+    fn board_width(&self, window: &Window) -> f32 {
+        let viewport = f32::from(window.viewport_size().width);
+        let full = (viewport - self.side.beside - CARD_FRAME).max(0.);
+        if self.preview.as_ref().is_some_and(|p| !p.full) {
+            let measured = f32::from(self.columns_scroll.bounds().size.width);
+            let estimate = (full - (viewport * 0.3).max(380.)).max(280.);
+            if measured > 0. && measured < full - 100. { measured } else { estimate }
+        } else {
+            full
+        }
+    }
+}
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -46,20 +61,32 @@ impl Render for Board {
                         "No tickets in this tab."
                     })))
                     .into_any_element(),
-                Body::Columns if self.groups.active() => self.board_group_columns(cx).into_any_element(),
+                Body::Columns if self.groups.active() => self.board_group_columns(self.board_width(window), cx).into_any_element(),
                 Body::Columns => {
-                    let columns: Vec<_> = self.shown.clone().into_iter().map(|col| self.board_column(col, cx)).collect();
+                    let dragging = cx.has_active_drag();
+                    let (mut open, mut empty_foldable, mut manual_folded) = (0usize, 0usize, 0usize);
+                    for &col in &self.shown {
+                        if self.collapsed[col as usize] {
+                            manual_folded += 1;
+                        } else if self.columns[col as usize].is_empty() && !self.unfolded[col as usize] && !dragging {
+                            empty_foldable += 1;
+                        } else {
+                            open += 1;
+                        }
+                    }
+                    let layout = columns_layout(self.board_width(window), open, empty_foldable, manual_folded, !self.away.is_empty());
+                    let columns: Vec<_> = self.shown.clone().into_iter().map(|col| self.board_column(col, layout.col_width, layout.fold_empty, cx)).collect();
                     div()
                         .id("board-columns")
                         .flex_1()
                         .min_h_0()
                         .overflow_x_scroll()
                         .track_scroll(&self.columns_scroll)
-                        .px(px(16.))
+                        .px(px(BOARD_PAD_X))
                         .pt(px(2.))
                         .pb(px(16.))
                         .flex()
-                        .gap(px(10.))
+                        .gap(px(COL_GAP))
                         .children(columns)
                         .children(self.hidden_columns(cx))
                         .into_any_element()
