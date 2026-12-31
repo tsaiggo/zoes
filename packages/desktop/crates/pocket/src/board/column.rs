@@ -1,5 +1,5 @@
 use super::card::DragTicket;
-use super::logic::{Choice, Col, FOLDED_COL_W, Slot, Tab, col_note, drag_moved, drop_note, set_away};
+use super::logic::{COL_MIN, Choice, Col, ColumnsLayout, FOLDED_COL_W, Slot, Tab, col_note, drag_moved, drop_note, set_away};
 use super::parts::{col_heading, status_glyph};
 use super::{Board, BoardEvent, Menu};
 use agents::tickets::Status;
@@ -69,42 +69,78 @@ impl Board {
         )
     }
 
-    pub(super) fn board_column(&mut self, col: Col, width: f32, fold_empty: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        if !cx.has_active_drag() {
-            self.drag = None;
+    pub(super) fn can_fold_empty(&self, col: Col) -> bool {
+        self.columns[col as usize].is_empty() && !self.unfolded[col as usize]
+    }
+
+    pub(super) fn board_column(&self, col: Col, layout: ColumnsLayout, cx: &mut Context<Self>) -> Stateful<Div> {
+        if self.collapsed[col as usize] {
+            return self.folded_column(col, cx);
         }
-        // An empty column folds when space is tight, except while a ticket is dragged so it can take the drop.
-        let empty_fold = fold_empty && self.columns[col as usize].is_empty() && !self.unfolded[col as usize] && !cx.has_active_drag();
-        if self.collapsed[col as usize] || empty_fold {
-            let name = i18n::t(col.name());
-            return div()
-                .id(("board-folded-column", col as usize))
-                .w(px(FOLDED_COL_W))
-                .h_full()
-                .flex_none()
-                .pt(px(12.))
-                .px(px(4.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.))
-                .rounded(px(COL_RADIUS))
-                .bg(FILL_1)
-                .hover(|s| s.bg(FILL_2))
-                .cursor_pointer()
-                .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-                .child(status_glyph(col, Status::None))
-                .child(div().text_size(px(12.)).text_color(TEXT_3).child(self.columns[col as usize].len().to_string()))
-                .child(div().w_full().text_center().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT_2).child(name))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.collapsed[col as usize] = false;
-                    this.unfolded[col as usize] = true;
-                    cx.emit(BoardEvent::Changed);
-                }));
-        }
-        let drag = self.drag;
-        let lifted = drag.map(|d| d.from);
-        let message = drag.filter(|d| d.over == Some(col)).and_then(|d| drop_note(d.from, col)).map(|(ok, text)| drop_message(ok, text));
+        // An automatically folded column still takes drops. Only its hint expands on hover.
+        let folded = layout.fold_empty && self.can_fold_empty(col);
+        let column = if folded { self.folded_column(col, cx) } else { self.open_column(col, layout.col_width, cx) };
+        let lifted = self.drag.map(|d| d.from);
+        let message = self.drag.filter(|d| d.over == Some(col)).and_then(|d| drop_note(d.from, col)).map(|(ok, text)| drop_message(ok, text, folded));
+        column
+            .relative()
+            .when_some(lifted, |d, from| match drop_note(from, col) {
+                Some((true, _)) => d.shadow(vec![ui::ring(ACCENT_RING, 1.)]),
+                Some((false, _)) => d.opacity(0.55),
+                None => d,
+            })
+            .drag_over::<DragTicket>(move |s, d, _, _| match drop_note(d.from, col) {
+                Some((true, _)) => s.bg(Hsla::from(SURFACE_SOLID).blend(ACCENT_TINT.into())).shadow(vec![ui::ring(TEXT_3, 1.5)]),
+                Some((false, _)) => s
+                    .opacity(1.)
+                    .bg(Hsla::from(SURFACE_SOLID).blend(Hsla::from(FAILED).opacity(0.1)))
+                    .shadow(vec![ui::ring(Hsla::from(FAILED).opacity(0.45), 1.)]),
+                None => s,
+            })
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DragTicket>, _, cx| {
+                // DragMoveEvent includes the part of a column clipped by the ticket preview.
+                let inside = e.bounds.contains(&e.event.position) && this.columns_scroll.bounds().contains(&e.event.position);
+                if let Some(drag) = drag_moved(this.drag, e.drag(cx).from, col, inside) {
+                    this.drag = Some(drag);
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(move |this, d: &DragTicket, _, cx| {
+                this.drag = None;
+                this.drop_ticket(&d.id, d.from, col, None, cx)
+            }))
+            .children(message)
+    }
+
+    fn folded_column(&self, col: Col, cx: &mut Context<Self>) -> Stateful<Div> {
+        let name = i18n::t(col.name());
+        div()
+            .id(("board-folded-column", col as usize))
+            .w(px(FOLDED_COL_W))
+            .h_full()
+            .flex_none()
+            .pt(px(12.))
+            .px(px(4.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(COL_RADIUS))
+            .bg(FILL_1)
+            .hover(|s| s.bg(FILL_2))
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+            .child(status_glyph(col, Status::None))
+            .child(div().text_size(px(12.)).text_color(TEXT_3).child(self.columns[col as usize].len().to_string()))
+            .child(div().w_full().text_center().text_size(px(10.5)).line_height(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(TEXT_2).child(name))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.collapsed[col as usize] = false;
+                this.unfolded[col as usize] = true;
+                cx.emit(BoardEvent::Changed);
+            }))
+    }
+
+    fn open_column(&self, col: Col, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let empty = self.columns[col as usize].is_empty().then(|| empty_hint(col.hint()));
         let cards = list(
             self.lists[col as usize].clone(),
@@ -135,41 +171,15 @@ impl Board {
             .flex_col()
             .rounded(px(COL_RADIUS))
             .bg(FILL_1)
-            .when_some(lifted, |d, from| match drop_note(from, col) {
-                Some((true, _)) => d.shadow(vec![ui::ring(ACCENT_RING, 1.)]),
-                Some((false, _)) => d.opacity(0.55),
-                None => d,
-            })
-            .drag_over::<DragTicket>(move |s, d, _, _| match drop_note(d.from, col) {
-                Some((true, _)) => s.bg(ACCENT_TINT).shadow(vec![ui::ring(TEXT_3, 1.5)]),
-                Some((false, _)) => s.opacity(1.).bg(Hsla::from(FAILED).opacity(0.1)).shadow(vec![ui::ring(Hsla::from(FAILED).opacity(0.45), 1.)]),
-                None => s,
-            })
-            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<DragTicket>, _, cx| {
-                if let Some(drag) = drag_moved(this.drag, e.drag(cx).from, col, e.bounds.contains(&e.event.position)) {
-                    this.drag = Some(drag);
-                    cx.notify();
-                }
-            }))
-            .on_drop(cx.listener(move |this, d: &DragTicket, _, cx| {
-                this.drag = None;
-                this.drop_ticket(&d.id, d.from, col, None, cx)
-            }))
-            .relative()
             .child(self.column_head(col, cx))
             .children(empty)
             .child(cards)
-            .children(message)
     }
 }
 
 /// Said at a column's foot while a ticket hovers it.
-fn drop_message(ok: bool, text: &'static str) -> Div {
+fn drop_message(ok: bool, text: &'static str, folded: bool) -> Div {
     let body = div()
-        .absolute()
-        .left(px(8.))
-        .right(px(8.))
-        .bottom(px(8.))
         .px(px(10.))
         .py(px(8.))
         .flex()
@@ -181,5 +191,16 @@ fn drop_message(ok: bool, text: &'static str) -> Div {
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if ok { TEXT } else { FAILED_TEXT });
-    if ok { body.child(text) } else { body.child(icon("x", 12., FAILED_TEXT)).child(i18n::tf("Can’t drop here · {}", &[text])) }
+    let label = div().flex_1().min_w_0().line_height(px(16.));
+    let body = if ok {
+        body.child(label.child(text))
+    } else {
+        body.child(icon("x", 12., FAILED_TEXT)).child(label.child(i18n::tf("Can’t drop here · {}", &[text])))
+    };
+    let foot = div().absolute().left(px(8.)).right(px(8.)).bottom(px(8.));
+    if folded {
+        foot.child(deferred(anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(body.w(px(COL_MIN)))))
+    } else {
+        foot.child(body)
+    }
 }

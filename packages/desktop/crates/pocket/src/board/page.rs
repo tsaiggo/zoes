@@ -63,19 +63,23 @@ impl Render for Board {
                     .into_any_element(),
                 Body::Columns if self.groups.active() => self.board_group_columns(self.board_width(window), cx).into_any_element(),
                 Body::Columns => {
-                    let dragging = cx.has_active_drag();
+                    if !cx.has_active_drag() {
+                        self.drag = None;
+                    }
+                    // A drag must not move a drop target under the pointer, even when the empty column
+                    // is to the left of the ticket being dragged.
                     let (mut open, mut empty_foldable, mut manual_folded) = (0usize, 0usize, 0usize);
                     for &col in &self.shown {
                         if self.collapsed[col as usize] {
                             manual_folded += 1;
-                        } else if self.columns[col as usize].is_empty() && !self.unfolded[col as usize] && !dragging {
+                        } else if self.can_fold_empty(col) {
                             empty_foldable += 1;
                         } else {
                             open += 1;
                         }
                     }
                     let layout = columns_layout(self.board_width(window), open, empty_foldable, manual_folded, !self.away.is_empty());
-                    let columns: Vec<_> = self.shown.clone().into_iter().map(|col| self.board_column(col, layout.col_width, layout.fold_empty, cx)).collect();
+                    let columns: Vec<_> = self.shown.iter().map(|&col| self.board_column(col, layout, cx)).collect();
                     div()
                         .id("board-columns")
                         .flex_1()

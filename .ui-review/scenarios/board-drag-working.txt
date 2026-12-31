@@ -1,0 +1,14 @@
+# With Queued hidden, Working is the folded column immediately beside To do.
+fixture sessions
+env FIXTURE_BOARD=empty CAPTURE_WINDOW=1440x900
+board
+type Fix the flaky parser test
+click #board-add
+hand-pan 620 165 0 20
+move #board-col-0 #ticket-t13
+# A deliberate drop on the folded column opens Review.
+hand-hold 475 170 220 150
+shot board-drag-working
+hand-release
+move #form-start
+shot board-drag-review
