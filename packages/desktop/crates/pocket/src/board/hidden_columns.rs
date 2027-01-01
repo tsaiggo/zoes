@@ -1,5 +1,5 @@
 use super::card::DragTicket;
-use super::logic::{Col, set_away};
+use super::logic::{Col, hidden_cols, restorable, set_away};
 use super::parts::status_glyph;
 use super::{Board, BoardEvent, Layout, Menu};
 use agents::tickets::Status;
@@ -10,7 +10,6 @@ use theme::*;
 impl Board {
     fn hidden_row(&self, col: Col, cx: &mut Context<Self>) -> Stateful<Div> {
         let n = self.columns[col as usize].len();
-        let unfolds = col == Col::Closed || self.tucked[col as usize];
         div()
             .id(("board-hidden", col as usize))
             .h(px(30.))
@@ -22,7 +21,7 @@ impl Board {
             .rounded(px(7.))
             .text_size(px(12.5))
             .text_color(TEXT_2)
-            .when(unfolds, |d| {
+            .when(restorable(col, &self.tucked), |d| {
                 d.cursor_pointer().hover(|s| s.bg(FILL_2)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     set_away(col, false, &mut this.tucked, &mut this.show_closed);
                     cx.emit(BoardEvent::CloseMenus);
@@ -49,7 +48,10 @@ impl Board {
             return None;
         }
         let grouped = self.groups.active();
-        let count = if grouped { self.hidden_group_count() } else { self.away.len() };
+        let dragged = self.drag.map(|d| d.from);
+        let cols = hidden_cols(&self.away, &self.tucked, dragged);
+        let takes_drop = dragged.is_some_and(|from| cols.iter().any(|c| c.takes(from)));
+        let count = if grouped { self.hidden_group_count() } else { cols.len() };
         if count == 0 {
             return None;
         }
@@ -69,6 +71,7 @@ impl Board {
             .text_color(TEXT_2)
             .whitespace_nowrap()
             .when(open, |d| d.bg(FILL_3))
+            .when(takes_drop, |d| d.shadow(vec![ui::ring(ACCENT_RING, 1.)]))
             .hover(|s| s.bg(FILL_2))
             .child(icon("eye-off", 13., TEXT_2))
             .when(width >= 560., |d| d.child(label))
@@ -89,7 +92,7 @@ impl Board {
             }),
         );
         let menu = open.then(|| {
-            let rows = if grouped { self.hidden_group_rows(cx) } else { self.away.iter().map(|&col| self.hidden_row(col, cx)).collect() };
+            let rows = if grouped { self.hidden_group_rows(cx) } else { cols.iter().map(|&col| self.hidden_row(col, cx)).collect() };
             let popup = self.popup("board-hidden-menu", 220., cx).max_h(px(320.)).overflow_y_scroll().children(rows).on_drag_move(cx.listener(
                 |this, e: &DragMoveEvent<DragTicket>, _, cx| {
                     // A hover-opened menu only stays open over the button or its drop targets.

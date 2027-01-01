@@ -69,8 +69,8 @@ impl Render for Board {
                     .into_any_element(),
                 Body::Columns if self.groups.active() => self.board_group_columns(self.board_width(window), cx).into_any_element(),
                 Body::Columns => {
-                    let folded = self.shown.iter().filter(|&&col| self.collapsed[col as usize]).count();
-                    let width = column_width(self.board_width(window), self.shown.len(), folded);
+                    let folds: Vec<_> = self.shown.iter().map(|&col| self.collapsed[col as usize]).collect();
+                    let width = column_width(self.board_width(window), &folds);
                     let columns: Vec<_> = self.shown.iter().map(|&col| self.board_column(col, width, cx)).collect();
                     div()
                         .id("board-columns")

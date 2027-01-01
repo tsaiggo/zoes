@@ -6,11 +6,11 @@ click #board-search-field
 type ize
 shot board-drag-before
 # Vertical drags from the right edge must neither queue the ticket nor start it.
-hand-hold 485 170 0 20
+hand-hold 526 170 0 20
 shot board-drag-over-card
 hand-release
 move #board-col-0 #ticket-t1
-hand-hold 485 170 0 150
+hand-hold 526 170 0 150
 shot board-drag-over-space
 hand-release
 move #board-col-0 #ticket-t1

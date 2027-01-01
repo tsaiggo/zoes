@@ -371,8 +371,8 @@ impl Board {
 
     pub(super) fn board_group_columns(&self, viewport_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let visible: Vec<_> = self.groups.visible().collect();
-        let folded = visible.iter().filter(|(_, g)| self.groups.folded.contains(&g.key)).count();
-        let width = super::logic::column_width(viewport_width, visible.len(), folded);
+        let folds: Vec<_> = visible.iter().map(|(_, g)| self.groups.folded.contains(&g.key)).collect();
+        let width = super::logic::column_width(viewport_width, &folds);
         let columns: Vec<_> = visible.into_iter().map(|(i, g)| self.group_column(i, g, width, cx)).collect();
         div()
             .id("board-group-columns")
