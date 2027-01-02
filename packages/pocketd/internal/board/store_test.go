@@ -806,3 +806,18 @@ func TestModelOrEffortEditPreservesUnrelatedQueuedRunSettings(t *testing.T) {
 		t.Fatalf("spec after model edit: %+v", spec)
 	}
 }
+
+func TestSaveRefusesInvalidRunModelEffortAndOptions(t *testing.T) {
+	s := openNew(t)
+	for name, run := range map[string]*proto.TicketRun{
+		"model flag":  {Model: "--bad"},
+		"bad effort":  {Effort: "invalid"},
+		"bad options": {Options: map[string]string{"--bad": "1"}},
+	} {
+		d := draft(name)
+		d.Run = run
+		if _, err := s.Save(d, true, at); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", name, err)
+		}
+	}
+}

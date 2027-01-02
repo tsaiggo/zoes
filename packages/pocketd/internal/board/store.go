@@ -354,6 +354,19 @@ func (s *Store) SaveIfUnchanged(t proto.Ticket, start bool, expected *int64, now
 	return s.Edit("", nil, now).Save(t, start, expected)
 }
 
+func validTicketLaunch(t proto.Ticket) bool {
+	if launch.ValidSwitch(t.Provider, t.Model, t.Effort) != nil {
+		return false
+	}
+	if t.Run != nil {
+		model, effort := t.EffectiveModelEffort()
+		if launch.ValidSwitch(t.Provider, model, effort) != nil || launch.ValidOptions(t.Run.Options) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (e Editor) Save(t proto.Ticket, start bool, expected *int64) (proto.Ticket, error) {
 	now := e.now
 	t.Title, t.Prompt = strings.TrimSpace(t.Title), strings.TrimSpace(t.Prompt)
@@ -365,7 +378,7 @@ func (e Editor) Save(t proto.Ticket, start bool, expected *int64) (proto.Ticket,
 			}
 			t.Labels = names
 		}
-		if !t.Valid() || launch.ValidSwitch(t.Provider, t.Model, t.Effort) != nil || t.Run != nil && !start || expected != nil && (t.ID == "" || start) {
+		if !t.Valid() || !validTicketLaunch(t) || t.Run != nil && !start || expected != nil && (t.ID == "" || start) {
 			return ErrInvalid
 		}
 		if t.ID == "" {
@@ -392,7 +405,7 @@ func (e Editor) Save(t proto.Ticket, start bool, expected *int64) (proto.Ticket,
 		if x.State != proto.TicketTodo && x.State != proto.TicketQueued {
 			if start && t.Run != nil && ended(*x) {
 				x.Run, x.Provider, x.Model, x.Effort = t.Run, t.Provider, t.Model, t.Effort
-				if !x.Valid() || launch.ValidSwitch(x.Provider, x.Model, x.Effort) != nil {
+				if !x.Valid() || !validTicketLaunch(*x) {
 					return ErrInvalid
 				}
 				restart(x, now)

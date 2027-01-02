@@ -1577,6 +1577,9 @@ impl Desktop {
             chips.launch.model = i18n::t("Each ticket’s model").to_string();
             chips.launch.detail = None;
             chips.launch.mixed = f.tickets.first().is_some_and(|first| f.tickets.iter().any(|t| t.draft.provider != first.draft.provider));
+            if !f.ticket_access_changed {
+                chips.launch.pick.access.clear();
+            }
             if f.tickets.iter().any(|t| !self.agents.provider_info(&t.draft.provider).never_asks()) {
                 let app = self.store.agents.access();
                 chips.access = crate::composer::AccessChip::Choices { app: app.into(), choices: crate::composer::launch::access_choices(app) };

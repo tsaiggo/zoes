@@ -220,12 +220,24 @@ fn ticket_pick(last: LaunchPick, draft: &TicketDraft, default_model: &str, defau
     pick
 }
 
+fn ticket_key_pick(draft: &TicketDraft) -> (&str, &str, &str) {
+    (draft.provider.as_str(), draft.model.as_str(), draft.effort.as_str())
+}
+
 fn drafts_mixed_models(items: &[(TicketDraft, String, bool)]) -> bool {
-    items.first().is_some_and(|(first, _, _)| {
-        items.iter().any(|(d, _, _)| {
-            (d.provider.as_str(), d.model.as_str(), d.effort.as_str()) != (first.provider.as_str(), first.model.as_str(), first.effort.as_str())
-        })
-    })
+    items.first().is_some_and(|(first, _, _)| items.iter().any(|(d, _, _)| ticket_key_pick(d) != ticket_key_pick(first)))
+}
+
+fn review_seed_pick(last: LaunchPick, draft: &TicketDraft, default_model: &str, default_effort: &str, mixed: bool, kept_access: Option<String>) -> LaunchPick {
+    let mut pick = ticket_pick(last, draft, default_model, default_effort);
+    if mixed {
+        pick.options.clear();
+        pick.access.clear();
+    }
+    if let Some(access) = kept_access {
+        pick.access = access;
+    }
+    pick
 }
 
 #[derive(Clone, Copy)]
@@ -240,6 +252,8 @@ struct LaunchEnv<'a> {
 }
 
 fn plan_ticket_launch(mut draft: TicketDraft, name: String, message: &str, choices: &Choices, env: LaunchEnv<'_>) -> (TicketDraft, TicketRun) {
+    let resolved_model = if draft.model.is_empty() { env.default_model } else { draft.model.as_str() };
+    let matches_pick = !env.mixed && choices.pick.provider == draft.provider && choices.pick.model == resolved_model;
     let (run_model, run_effort, run_options) = if choices.override_model {
         draft.provider = choices.pick.provider.clone();
         if env.board_model_offered {
@@ -251,7 +265,7 @@ fn plan_ticket_launch(mut draft: TicketDraft, name: String, message: &str, choic
         }
         (choices.pick.model.clone(), choices.pick.effort.clone(), choices.pick.options.clone())
     } else {
-        let own = if env.mixed { ticket_pick(LaunchPick::default(), &draft, env.default_model, env.default_effort) } else { choices.pick.clone() };
+        let own = if matches_pick { choices.pick.clone() } else { ticket_pick(LaunchPick::default(), &draft, env.default_model, env.default_effort) };
         if !env.board_model_offered {
             draft.model.clear();
             draft.effort.clear();
@@ -263,7 +277,7 @@ fn plan_ticket_launch(mut draft: TicketDraft, name: String, message: &str, choic
     }
     let access = if env.provider_never_asks {
         "full".to_string()
-    } else if (choices.override_model || choices.override_access || !env.mixed) && !choices.pick.access.is_empty() {
+    } else if (choices.override_model || choices.override_access || matches_pick) && !choices.pick.access.is_empty() {
         choices.pick.access.clone()
     } else {
         env.default_access.to_string()
@@ -711,15 +725,21 @@ impl Desktop {
                 f.tickets.remove(index);
             }
             cx.notify();
-            (!f.ticket_model_changed).then(|| f.tickets.first().map(|t| t.draft.clone())).flatten()
+            if f.ticket_model_changed {
+                return None;
+            }
+            let first = f.tickets.first()?.draft.clone();
+            let mixed = f.tickets_mixed_models();
+            let repo = f.draft_repo().map(str::to_owned);
+            let kept_access = f.ticket_access_changed.then(|| f.composer.read(cx).draft.pick(repo.as_deref(), LaunchPick::default).access);
+            Some((first, mixed, repo, kept_access))
         });
-        if let Some(first) = reseed {
-            let folder = first.folder.clone();
+        if let Some((first, mixed, repo, kept_access)) = reseed {
             let provider = first.provider.clone();
             let config = self.store.agents.provider(&provider);
-            let pick = ticket_pick(self.last_pick(Some(&folder)), &first, &config.model, &config.effort);
+            let pick = review_seed_pick(self.last_pick(Some(&first.folder)), &first, &config.model, &config.effort, mixed, kept_access);
             self.new_form.update(cx, |f, cx| {
-                f.composer.update(cx, |c, _| c.draft.choose(Some(folder), pick));
+                f.composer.update(cx, |c, _| c.draft.choose(repo, pick));
                 cx.notify();
             });
             self.load_models_of(&provider, cx);
@@ -732,8 +752,9 @@ impl Desktop {
         let folder = first.folder.clone();
         let provider = first.provider.clone();
         let base = first.base.clone();
+        let mixed = drafts.iter().any(|d| ticket_key_pick(d) != ticket_key_pick(first));
         let config = self.store.agents.provider(&provider);
-        let pick = ticket_pick(self.last_pick(Some(&folder)), first, &config.model, &config.effort);
+        let pick = review_seed_pick(self.last_pick(Some(&folder)), first, &config.model, &config.effort, mixed, None);
         let plan = self.store.agents.plan;
         let providers: Vec<String> = {
             let mut list = drafts.iter().map(|d| d.provider.clone()).collect::<Vec<_>>();
@@ -763,7 +784,8 @@ impl Desktop {
             self.pick_repo(folder.clone(), window, cx);
         }
         self.new_form.update(cx, |f, cx| {
-            f.composer.update(cx, |c, _| c.draft.choose(Some(folder), pick));
+            let repo = f.draft_repo().map(str::to_owned).or(Some(folder));
+            f.composer.update(cx, |c, _| c.draft.choose(repo, pick));
             f.set_detached_plan(plan);
             if !base.is_empty() {
                 f.want_base(base);
@@ -932,7 +954,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Choices, LaunchEnv, drafts_mixed_models, plan_ticket_launch, ticket_pick};
+    use super::{Choices, LaunchEnv, drafts_mixed_models, plan_ticket_launch, review_seed_pick, ticket_pick};
     use agents::tickets::TicketDraft;
     use std::collections::BTreeMap;
     use store::LaunchPick;
@@ -1093,5 +1115,59 @@ mod tests {
         );
         assert_eq!((saved.model.as_str(), saved.effort.as_str()), ("", "max"));
         assert_eq!((run.model.as_str(), run.effort.as_str()), ("opus", "max"));
+    }
+
+    #[test]
+    fn mixed_review_seed_clears_inherited_access_unless_user_picked_access() {
+        let last = LaunchPick {
+            provider: "claude".into(),
+            model: "opus".into(),
+            effort: "high".into(),
+            access: "auto".into(),
+            options: BTreeMap::from([("fast".into(), "true".into())]),
+            ..LaunchPick::default()
+        };
+        let d = draft("claude", "opus", "high");
+        let mixed = review_seed_pick(last.clone(), &d, "sonnet", "medium", true, None);
+        assert_eq!((mixed.access.as_str(), mixed.options.is_empty()), ("", true));
+
+        let with_kept = review_seed_pick(last, &d, "sonnet", "medium", true, Some("edits".into()));
+        assert_eq!((with_kept.access.as_str(), with_kept.options.is_empty()), ("edits", true));
+    }
+
+    #[test]
+    fn mismatched_form_pick_never_leaks_another_provider_into_unchanged_ticket() {
+        let d = draft("claude", "opus", "high");
+        let choices = Choices {
+            pick: LaunchPick {
+                provider: "codex".into(),
+                model: "gpt-5".into(),
+                effort: "low".into(),
+                access: "full".into(),
+                options: BTreeMap::from([("k".into(), "v".into())]),
+                ..LaunchPick::default()
+            },
+            override_model: false,
+            override_access: false,
+            ..Choices::default()
+        };
+        let (saved, run) = plan_ticket_launch(
+            d,
+            "t".into(),
+            "",
+            &choices,
+            LaunchEnv {
+                mixed: false,
+                board_model_offered: true,
+                default_access: "ask",
+                default_model: "sonnet",
+                default_effort: "medium",
+                provider_never_asks: false,
+                provider_plan: true,
+            },
+        );
+        assert_eq!((saved.provider.as_str(), saved.model.as_str(), saved.effort.as_str()), ("claude", "opus", "high"));
+        assert_eq!((run.model.as_str(), run.effort.as_str(), run.access.as_str()), ("opus", "high", "ask"));
+        assert!(run.options.is_empty());
     }
 }
