@@ -93,6 +93,18 @@ func TestSpecUsesTicketModelAndEffortUnlessRunOverridesThem(t *testing.T) {
 	if spec := Spec(x, "0123456789"); spec.Model != "sonnet" || spec.Effort != "medium" {
 		t.Fatalf("run override: %+v", spec)
 	}
+	x.Run = &proto.TicketRun{EffortOverride: true}
+	if spec := Spec(x, "0123456789"); spec.Model != "opus" || spec.Effort != "" {
+		t.Fatalf("explicit empty effort override: %+v", spec)
+	}
+	x.Run = &proto.TicketRun{ModelOverride: true, EffortOverride: true}
+	if spec := Spec(x, "0123456789"); spec.Model != "" || spec.Effort != "" {
+		t.Fatalf("explicit empty model and effort override: %+v", spec)
+	}
+	x.Run = &proto.TicketRun{ModelOverride: true}
+	if spec := Spec(x, "0123456789"); spec.Model != "" || spec.Effort != "" {
+		t.Fatalf("explicit empty model override should drop saved effort: %+v", spec)
+	}
 }
 
 type world struct {

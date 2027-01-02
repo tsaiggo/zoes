@@ -76,6 +76,13 @@ func TestDecodeTicketRefusesFieldsAClientMayNotSet(t *testing.T) {
 	if !decodeTicket(json.RawMessage(`{"title":"T","prompt":"P","provider":"claude","model":"opus","effort":"high","folder":"/app"}`), &dst) || dst.Title != "T" || dst.Model != "opus" || dst.Effort != "high" {
 		t.Fatal("refused a good draft")
 	}
+	var explicit *Ticket
+	if !decodeTicket(json.RawMessage(`{"title":"T","prompt":"P","provider":"claude","model":"opus","effort":"high","folder":"/app","run":{"model":"","effort":""}}`), &explicit) || explicit.Run == nil || !explicit.Run.ModelOverride || !explicit.Run.EffortOverride {
+		t.Fatalf("explicit empty run override not tracked: %+v", explicit)
+	}
+	if m, e := explicit.EffectiveModelEffort(); m != "" || e != "" {
+		t.Fatalf("got %q %q", m, e)
+	}
 	for _, raw := range []string{
 		`{"title":"T","prompt":"P","provider":"claude","folder":"/app","state":"live"}`,
 		`{"title":"T","prompt":"P","provider":"claude","folder":"/app","agentId":"a"}`,

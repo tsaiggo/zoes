@@ -308,3 +308,36 @@ func TestALiveTicketShowsWhatItsSessionIsDoing(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestAnEditClearsEffortWhenOnlyModelChanges(t *testing.T) {
+	was := proto.Ticket{ID: "abc", Title: "T", Prompt: "p", Provider: "claude", Model: "sonnet", Effort: "medium", Folder: "/repo"}
+	switched, err := editTicket(was, map[string]string{"model": "haiku"})
+	if err != nil || switched.Model != "haiku" || switched.Effort != "" {
+		t.Fatalf("model switch kept stale effort: %+v %v", switched, err)
+	}
+	both, err := editTicket(was, map[string]string{"model": "opus", "effort": "high"})
+	if err != nil || both.Model != "opus" || both.Effort != "high" {
+		t.Fatalf("explicit effort dropped: %+v %v", both, err)
+	}
+	same, err := editTicket(was, map[string]string{"model": "sonnet"})
+	if err != nil || same.Model != "sonnet" || same.Effort != "medium" {
+		t.Fatalf("same model cleared effort: %+v %v", same, err)
+	}
+}
+
+func TestSaveDraftPreservesPriorityAndLabels(t *testing.T) {
+	draft := ticketSaveDraft(proto.Ticket{
+		ID:       "abc",
+		Title:    "T",
+		Prompt:   "p",
+		Provider: "claude",
+		Model:    "opus",
+		Effort:   "high",
+		Folder:   "/repo",
+		Priority: 1,
+		Labels:   []string{"Bug"},
+	})
+	if draft["priority"] != 1 || !reflect.DeepEqual(draft["labels"], []string{"Bug"}) || draft["model"] != "opus" || draft["effort"] != "high" {
+		t.Fatalf("draft = %#v", draft)
+	}
+}

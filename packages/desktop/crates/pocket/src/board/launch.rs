@@ -38,6 +38,8 @@ struct Attachment {
 #[derive(Default)]
 struct Choices {
     pick: LaunchPick,
+    override_model: bool,
+    override_access: bool,
     plan: bool,
     local: bool,
     base: Option<String>,
@@ -197,28 +199,87 @@ impl Launch {
         }
         pick.model = model;
         self.choices.pick = pick;
+        self.choices.override_model = true;
     }
 }
 
 fn ticket_pick(last: LaunchPick, draft: &TicketDraft, default_model: &str, default_effort: &str) -> LaunchPick {
     let mut pick = last.switched(&draft.provider);
-    if !draft.model.is_empty() {
-        if pick.model != draft.model {
-            pick.options.clear();
-        }
-        pick.model = draft.model.clone();
-        pick.effort = draft.effort.clone();
-    } else {
-        if pick.model.is_empty() {
-            pick.model = default_model.to_string();
-        }
-        if !draft.effort.is_empty() {
-            pick.effort = draft.effort.clone();
-        } else if pick.effort.is_empty() {
-            pick.effort = default_effort.to_string();
-        }
+    let model = if draft.model.is_empty() { default_model } else { draft.model.as_str() };
+    if pick.model != model {
+        pick.options.clear();
     }
+    pick.model = model.to_string();
+    pick.effort = if !draft.effort.is_empty() {
+        draft.effort.clone()
+    } else if draft.model.is_empty() {
+        default_effort.to_string()
+    } else {
+        String::new()
+    };
     pick
+}
+
+fn drafts_mixed_models(items: &[(TicketDraft, String, bool)]) -> bool {
+    items.first().is_some_and(|(first, _, _)| {
+        items.iter().any(|(d, _, _)| {
+            (d.provider.as_str(), d.model.as_str(), d.effort.as_str()) != (first.provider.as_str(), first.model.as_str(), first.effort.as_str())
+        })
+    })
+}
+
+#[derive(Clone, Copy)]
+struct LaunchEnv<'a> {
+    mixed: bool,
+    board_model_offered: bool,
+    default_access: &'a str,
+    default_model: &'a str,
+    default_effort: &'a str,
+    provider_never_asks: bool,
+    provider_plan: bool,
+}
+
+fn plan_ticket_launch(mut draft: TicketDraft, name: String, message: &str, choices: &Choices, env: LaunchEnv<'_>) -> (TicketDraft, TicketRun) {
+    let (run_model, run_effort, run_options) = if choices.override_model {
+        draft.provider = choices.pick.provider.clone();
+        if env.board_model_offered {
+            draft.model = choices.pick.model.clone();
+            draft.effort = choices.pick.effort.clone();
+        } else {
+            draft.model.clear();
+            draft.effort.clear();
+        }
+        (choices.pick.model.clone(), choices.pick.effort.clone(), choices.pick.options.clone())
+    } else {
+        let own = if env.mixed { ticket_pick(LaunchPick::default(), &draft, env.default_model, env.default_effort) } else { choices.pick.clone() };
+        if !env.board_model_offered {
+            draft.model.clear();
+            draft.effort.clear();
+        }
+        (own.model, own.effort, own.options)
+    };
+    if let Some(base) = &choices.base {
+        draft.base = base.clone();
+    }
+    let access = if env.provider_never_asks {
+        "full".to_string()
+    } else if (choices.override_model || choices.override_access || !env.mixed) && !choices.pick.access.is_empty() {
+        choices.pick.access.clone()
+    } else {
+        env.default_access.to_string()
+    };
+    let run = TicketRun {
+        model: run_model,
+        effort: run_effort,
+        access,
+        plan: choices.plan && env.provider_plan,
+        options: run_options,
+        name: if choices.local { String::new() } else { name },
+        pr: choices.pr.clone(),
+        local: choices.local,
+        message: message.to_string(),
+    };
+    (draft, run)
 }
 
 fn can_review(t: &Ticket) -> bool {
@@ -635,6 +696,37 @@ impl Desktop {
         }
     }
 
+    fn ticket_model_label(&self, draft: &TicketDraft) -> String {
+        let name = if draft.model.is_empty() {
+            self.agent_name(&draft.provider)
+        } else {
+            crate::composer::model_menu::listed_name(&draft.model, self.offered_models(&draft.provider))
+        };
+        if draft.effort.is_empty() { name } else { format!("{name} \u{b7} {}", i18n::t(&crate::models::effort_label(&draft.effort))) }
+    }
+
+    pub(crate) fn remove_review_ticket(&mut self, index: usize, cx: &mut Context<Self>) {
+        let reseed = self.new_form.update(cx, |f, cx| {
+            if index < f.tickets.len() {
+                f.tickets.remove(index);
+            }
+            cx.notify();
+            (!f.ticket_model_changed).then(|| f.tickets.first().map(|t| t.draft.clone())).flatten()
+        });
+        if let Some(first) = reseed {
+            let folder = first.folder.clone();
+            let provider = first.provider.clone();
+            let config = self.store.agents.provider(&provider);
+            let pick = ticket_pick(self.last_pick(Some(&folder)), &first, &config.model, &config.effort);
+            self.new_form.update(cx, |f, cx| {
+                f.composer.update(cx, |c, _| c.draft.choose(Some(folder), pick));
+                cx.notify();
+            });
+            self.load_models_of(&provider, cx);
+        }
+        cx.notify();
+    }
+
     fn review_tickets(&mut self, drafts: Vec<TicketDraft>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first) = drafts.first() else { return };
         let folder = first.folder.clone();
@@ -642,7 +734,13 @@ impl Desktop {
         let base = first.base.clone();
         let config = self.store.agents.provider(&provider);
         let pick = ticket_pick(self.last_pick(Some(&folder)), first, &config.model, &config.effort);
-        let plan = self.store.agents.plan && self.agents.provider_info(&provider).plan;
+        let plan = self.store.agents.plan;
+        let providers: Vec<String> = {
+            let mut list = drafts.iter().map(|d| d.provider.clone()).collect::<Vec<_>>();
+            list.sort();
+            list.dedup();
+            list
+        };
         let pairs = drafts
             .into_iter()
             .map(|draft| {
@@ -655,7 +753,8 @@ impl Desktop {
             .map(|(draft, t)| {
                 let project = self.repo_name(&draft.folder);
                 let key = t.as_ref().and_then(|t| super::logic::ticket_key(&project, t.number));
-                LaunchTicket { branch: branch_name(&draft, key.as_deref()), fresh: draft.id.is_none(), key, project, draft }
+                let model = self.ticket_model_label(&draft);
+                LaunchTicket { branch: branch_name(&draft, key.as_deref()), fresh: draft.id.is_none(), key, project, model, draft }
             })
             .collect::<Vec<_>>();
         self.board.update(cx, |b, _| b.hide_composer());
@@ -670,21 +769,25 @@ impl Desktop {
                 f.want_base(base);
             }
             f.tickets = tickets;
+            f.ticket_model_changed = false;
+            f.ticket_access_changed = false;
             f.run_here();
             cx.notify();
         });
-        self.load_models_of(&provider, cx);
+        for provider in providers {
+            self.load_models_of(&provider, cx);
+        }
     }
 
     /// Starts the New session page's tickets with what the page picked.
     pub(crate) fn start_form_tickets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pick = self.new_form_pick(cx);
-        let (items, message, checkout) = self.new_form.update(cx, |f, cx| {
+        let (items, message, checkout, override_model, override_access) = self.new_form.update(cx, |f, cx| {
             let items = std::mem::take(&mut f.tickets).into_iter().map(|t| (t.draft, t.branch, t.fresh)).collect::<Vec<_>>();
-            (items, f.prompt.read(cx).value().trim().to_string(), f.ticket_checkout())
+            (items, f.prompt.read(cx).value().trim().to_string(), f.ticket_checkout(), f.ticket_model_changed, f.ticket_access_changed)
         });
-        let plan = checkout.plan.unwrap_or(self.store.agents.plan) && self.agents.provider_info(&pick.provider).plan;
-        let choices = Choices { pick, plan, local: checkout.local, base: checkout.base, pr: checkout.pr };
+        let plan = checkout.plan.unwrap_or(self.store.agents.plan);
+        let choices = Choices { pick, override_model, override_access, plan, local: checkout.local, base: checkout.base, pr: checkout.pr };
         self.clear_new_form(window, cx);
         self.leave_new_session(window, cx);
         self.open_board(window, cx);
@@ -753,14 +856,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let enabled = self.agents.board_run_offered();
+        let board_model_offered = self.agents.board_model_offered();
         let single = items.len() == 1;
-        let access = if self.agents.provider_info(&choices.pick.provider).never_asks() {
-            "full".to_string()
-        } else if choices.pick.access.is_empty() {
-            self.store.agents.access().to_string()
-        } else {
-            choices.pick.access.clone()
-        };
+        let mixed = !choices.override_model && drafts_mixed_models(&items);
+        let default_access = self.store.agents.access().to_string();
         let mut open = None;
         for (mut draft, name, fresh) in items {
             let available = fresh || draft.id.as_deref().is_some_and(|id| self.ticket(id).is_some_and(can_review));
@@ -768,35 +867,31 @@ impl Desktop {
                 open = draft.id.clone();
             }
             if send && available && enabled {
-                draft.provider = choices.pick.provider.clone();
-                if self.agents.board_model_offered() {
-                    draft.model = choices.pick.model.clone();
-                    draft.effort = choices.pick.effort.clone();
-                } else {
-                    draft.model.clear();
-                    draft.effort.clear();
-                }
-                if let Some(base) = &choices.base {
-                    draft.base = base.clone();
-                }
-                let run = TicketRun {
-                    model: choices.pick.model.clone(),
-                    effort: choices.pick.effort.clone(),
-                    access: access.clone(),
-                    plan: choices.plan,
-                    options: choices.pick.options.clone(),
-                    name: if choices.local { String::new() } else { name },
-                    pr: choices.pr.clone(),
-                    local: choices.local,
-                    message: message.clone(),
-                };
+                let effective_provider = if choices.override_model { choices.pick.provider.as_str() } else { draft.provider.as_str() };
+                let info = self.agents.provider_info(effective_provider);
+                let config = self.store.agents.provider(&draft.provider);
+                let (draft, run) = plan_ticket_launch(
+                    draft,
+                    name,
+                    &message,
+                    &choices,
+                    LaunchEnv {
+                        mixed,
+                        board_model_offered,
+                        default_access: &default_access,
+                        default_model: &config.model,
+                        default_effort: &config.effort,
+                        provider_never_asks: info.never_asks(),
+                        provider_plan: info.plan,
+                    },
+                );
                 self.outbox.local.board_run(draft, run);
             } else if send && available {
                 let restarting = draft.id.as_deref().and_then(|id| self.ticket(id)).filter(|t| t.state == State::Live).map(|t| t.id.clone());
                 if let Some(id) = restarting {
                     self.outbox.local.board_start(&id);
                 } else {
-                    if !self.agents.board_model_offered() {
+                    if !board_model_offered {
                         draft.model.clear();
                         draft.effort.clear();
                     }
@@ -837,8 +932,9 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::ticket_pick;
+    use super::{Choices, LaunchEnv, drafts_mixed_models, plan_ticket_launch, ticket_pick};
     use agents::tickets::TicketDraft;
+    use std::collections::BTreeMap;
     use store::LaunchPick;
 
     fn draft(provider: &str, model: &str, effort: &str) -> TicketDraft {
@@ -858,20 +954,144 @@ mod tests {
 
     #[test]
     fn ticket_model_and_effort_override_last_pick_and_settings() {
-        let last = LaunchPick { provider: "claude".into(), model: "sonnet".into(), effort: "low".into(), ..LaunchPick::default() };
+        let opts = BTreeMap::from([("fast".into(), "true".into())]);
+        let last = LaunchPick { provider: "claude".into(), model: "sonnet".into(), effort: "low".into(), options: opts.clone(), ..LaunchPick::default() };
         let pick = ticket_pick(last.clone(), &draft("claude", "opus", "max"), "haiku", "medium");
         assert_eq!((pick.provider.as_str(), pick.model.as_str(), pick.effort.as_str()), ("claude", "opus", "max"));
+        assert!(pick.options.is_empty());
 
         let pick = ticket_pick(last.clone(), &draft("claude", "haiku", ""), "sonnet", "high");
         assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("haiku", ""));
+        assert!(pick.options.is_empty());
 
-        let pick = ticket_pick(last, &draft("claude", "sonnet", ""), "haiku", "high");
+        let pick = ticket_pick(last.clone(), &draft("claude", "sonnet", ""), "haiku", "high");
         assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("sonnet", ""));
+        assert_eq!(pick.options, opts);
+
+        // Agent default resolves against Settings' default model rather than inheriting the previous launch model.
+        let last_haiku = LaunchPick { provider: "claude".into(), model: "haiku".into(), effort: "low".into(), options: opts, ..LaunchPick::default() };
+        let pick = ticket_pick(last_haiku.clone(), &draft("claude", "", "max"), "opus", "medium");
+        assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("opus", "max"));
+        assert!(pick.options.is_empty());
+
+        let pick = ticket_pick(last_haiku, &draft("claude", "", ""), "opus", "medium");
+        assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("opus", "medium"));
+        assert!(pick.options.is_empty());
 
         let pick = ticket_pick(LaunchPick::default(), &draft("claude", "", ""), "sonnet", "medium");
         assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("sonnet", "medium"));
 
         let pick = ticket_pick(LaunchPick::default(), &draft("claude", "", "high"), "sonnet", "low");
         assert_eq!((pick.model.as_str(), pick.effort.as_str()), ("sonnet", "high"));
+    }
+
+    #[test]
+    fn bulk_review_preserves_each_tickets_model_unless_changed_in_review() {
+        let a = draft("claude", "opus", "high");
+        let b = draft("claude", "haiku", "");
+        let items = vec![(a.clone(), "a".into(), false), (b.clone(), "b".into(), false)];
+        assert!(drafts_mixed_models(&items));
+
+        let choices = Choices {
+            pick: LaunchPick {
+                provider: "claude".into(),
+                model: "opus".into(),
+                effort: "high".into(),
+                access: "auto".into(),
+                options: BTreeMap::from([("fast".into(), "true".into())]),
+                ..LaunchPick::default()
+            },
+            override_model: false,
+            override_access: false,
+            plan: true,
+            ..Choices::default()
+        };
+        let env = LaunchEnv {
+            mixed: true,
+            board_model_offered: true,
+            default_access: "ask",
+            default_model: "sonnet",
+            default_effort: "medium",
+            provider_never_asks: false,
+            provider_plan: true,
+        };
+        let (da, ra) = plan_ticket_launch(a.clone(), "a".into(), "", &choices, LaunchEnv { ..env });
+        let (db, rb) = plan_ticket_launch(b.clone(), "b".into(), "", &choices, LaunchEnv { ..env });
+        assert_eq!((da.model.as_str(), da.effort.as_str(), ra.model.as_str(), ra.effort.as_str()), ("opus", "high", "opus", "high"));
+        assert_eq!((db.model.as_str(), db.effort.as_str(), rb.model.as_str(), rb.effort.as_str()), ("haiku", "", "haiku", ""));
+        assert!(ra.options.is_empty() && rb.options.is_empty());
+        assert_eq!((ra.access.as_str(), rb.access.as_str()), ("ask", "ask"));
+
+        // Explicitly picking a model in Review applies that choice and its options to every ticket in the batch.
+        let picked = Choices {
+            pick: LaunchPick {
+                provider: "claude".into(),
+                model: "sonnet".into(),
+                effort: "medium".into(),
+                access: "auto".into(),
+                options: BTreeMap::from([("fast".into(), "true".into())]),
+                ..LaunchPick::default()
+            },
+            override_model: true,
+            override_access: false,
+            plan: true,
+            ..Choices::default()
+        };
+        let (db2, rb2) = plan_ticket_launch(b, "b".into(), "", &picked, LaunchEnv { mixed: false, ..env });
+        assert_eq!((db2.model.as_str(), db2.effort.as_str(), rb2.model.as_str(), rb2.effort.as_str()), ("sonnet", "medium", "sonnet", "medium"));
+        assert_eq!(rb2.options.get("fast").map(String::as_str), Some("true"));
+        assert_eq!(rb2.access.as_str(), "auto");
+
+        // Mixed providers keep per-provider access and plan capability when unchanged.
+        let pi = draft("pi", "", "");
+        let claude = draft("claude", "haiku", "");
+        let mixed_choices = Choices {
+            pick: LaunchPick { provider: "pi".into(), access: "full".into(), ..LaunchPick::default() },
+            override_model: false,
+            override_access: false,
+            plan: true,
+            ..Choices::default()
+        };
+        let (_, r_pi) = plan_ticket_launch(
+            pi,
+            "p".into(),
+            "",
+            &mixed_choices,
+            LaunchEnv { default_model: "", default_effort: "", provider_never_asks: true, provider_plan: false, ..env },
+        );
+        let (d_cl, r_cl) = plan_ticket_launch(claude, "c".into(), "", &mixed_choices, LaunchEnv { default_model: "opus", default_effort: "high", ..env });
+        assert_eq!((r_pi.access.as_str(), r_pi.plan), ("full", false));
+        assert_eq!(
+            (d_cl.provider.as_str(), d_cl.model.as_str(), r_cl.model.as_str(), r_cl.access.as_str(), r_cl.plan),
+            ("claude", "haiku", "haiku", "ask", true)
+        );
+    }
+
+    #[test]
+    fn unchanged_single_agent_default_ticket_preserves_empty_saved_model() {
+        let d = draft("claude", "", "max");
+        let choices = Choices {
+            pick: LaunchPick { provider: "claude".into(), model: "opus".into(), effort: "max".into(), ..LaunchPick::default() },
+            override_model: false,
+            override_access: false,
+            ..Choices::default()
+        };
+        let (saved, run) = plan_ticket_launch(
+            d,
+            "t".into(),
+            "",
+            &choices,
+            LaunchEnv {
+                mixed: false,
+                board_model_offered: true,
+                default_access: "ask",
+                default_model: "opus",
+                default_effort: "medium",
+                provider_never_asks: false,
+                provider_plan: true,
+            },
+        );
+        assert_eq!((saved.model.as_str(), saved.effort.as_str()), ("", "max"));
+        assert_eq!((run.model.as_str(), run.effort.as_str()), ("opus", "max"));
     }
 }

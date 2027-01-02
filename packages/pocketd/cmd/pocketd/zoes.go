@@ -663,7 +663,7 @@ func ticketCreateCmd(flags *flag.FlagSet, args []string, w io.Writer) error {
 	return err
 }
 
-func (c *client) saveTicket(t proto.Ticket, start bool) (string, error) {
+func ticketSaveDraft(t proto.Ticket) map[string]any {
 	draft := map[string]any{"id": t.ID, "title": t.Title, "prompt": t.Prompt, "provider": t.Provider, "folder": t.Folder, "base": t.Base}
 	if t.Model != "" {
 		draft["model"] = t.Model
@@ -671,7 +671,17 @@ func (c *client) saveTicket(t proto.Ticket, start bool) (string, error) {
 	if t.Effort != "" {
 		draft["effort"] = t.Effort
 	}
-	raw, err := c.call("ack", map[string]any{"type": "board.save", "ticket": draft, "start": start})
+	if t.Priority != 0 {
+		draft["priority"] = t.Priority
+	}
+	if len(t.Labels) > 0 {
+		draft["labels"] = t.Labels
+	}
+	return draft
+}
+
+func (c *client) saveTicket(t proto.Ticket, start bool) (string, error) {
+	raw, err := c.call("ack", map[string]any{"type": "board.save", "ticket": ticketSaveDraft(t), "start": start})
 	if err != nil {
 		return "", err
 	}
@@ -776,7 +786,7 @@ func parseTicketEdit(flags *flag.FlagSet, args []string) (string, map[string]str
 }
 
 func editTicket(t proto.Ticket, changes map[string]string) (proto.Ticket, error) {
-	wasProvider := t.Provider
+	wasProvider, wasModel := t.Provider, t.Model
 	for field, value := range map[string]*string{"title": &t.Title, "provider": &t.Provider, "base": &t.Base, "prompt": &t.Prompt} {
 		if to, set := changes[field]; set {
 			*value = to
@@ -785,10 +795,14 @@ func editTicket(t proto.Ticket, changes map[string]string) (proto.Ticket, error)
 	if t.Provider != wasProvider {
 		t.Model, t.Effort = "", ""
 	}
-	for field, value := range map[string]*string{"model": &t.Model, "effort": &t.Effort} {
-		if to, set := changes[field]; set {
-			*value = to
+	if to, set := changes["model"]; set {
+		t.Model = to
+		if _, hasEffort := changes["effort"]; !hasEffort && t.Model != wasModel {
+			t.Effort = ""
 		}
+	}
+	if to, set := changes["effort"]; set {
+		t.Effort = to
 	}
 	if !t.Valid() {
 		return t, errBadTicket

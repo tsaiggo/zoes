@@ -406,8 +406,11 @@ func (e Editor) Save(t proto.Ticket, start bool, expected *int64) (proto.Ticket,
 			t = *x
 			return nil
 		}
-		if t.Run != nil || x.Folder != t.Folder || x.Provider != t.Provider || x.Model != t.Model || x.Effort != t.Effort || x.Base != t.Base {
+		switch {
+		case t.Run != nil || x.Folder != t.Folder || x.Provider != t.Provider || x.Base != t.Base:
 			x.Run = t.Run
+		case x.Model != t.Model || x.Effort != t.Effort:
+			x.Run = x.Run.AfterSettingsChange(*x, t)
 		}
 		x.Title, x.Prompt, x.Provider, x.Model, x.Effort, x.Folder, x.Base, x.Priority, x.Labels, x.ChangedAt = t.Title, t.Prompt, t.Provider, t.Model, t.Effort, t.Folder, t.Base, t.Priority, t.Labels, max(now.UnixMilli(), x.ChangedAt+1)
 		if !x.Valid() {

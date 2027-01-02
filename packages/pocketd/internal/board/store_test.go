@@ -757,3 +757,52 @@ func TestKeepModelPreservesModelAndEffortForOlderClients(t *testing.T) {
 		t.Fatalf("provider switch kept stale model: %+v, %v", switched, err)
 	}
 }
+
+func TestModelOrEffortEditPreservesUnrelatedQueuedRunSettings(t *testing.T) {
+	s := openNew(t)
+	d := draft("queued with run")
+	d.Model, d.Effort = "opus", "low"
+	d.Run = &proto.TicketRun{
+		Model:   "opus",
+		Effort:  "low",
+		Access:  "ask",
+		Plan:    true,
+		PR:      "12",
+		Message: "Check carefully.",
+		Options: map[string]string{"fast": "true"},
+	}
+	queued, err := s.Save(d, true, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Changing only effort preserves PR, Plan, Access, Message, and model options while updating effective effort.
+	editEffort := queued
+	editEffort.Run = nil
+	editEffort.Effort = "high"
+	updated, err := s.Save(editEffort, false, at.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Run == nil || updated.Run.PR != "12" || !updated.Run.Plan || updated.Run.Access != "ask" || updated.Run.Message != "Check carefully." || updated.Run.Options["fast"] != "true" {
+		t.Fatalf("effort edit lost unrelated run fields: %+v", updated.Run)
+	}
+	spec := Spec(updated, "request")
+	if spec.Model != "opus" || spec.Effort != "high" || !spec.Plan || spec.Access != "ask" || spec.Checkout.New == nil || spec.Checkout.New.PR != "12" || spec.Options["fast"] != "true" {
+		t.Fatalf("spec after effort edit: %+v", spec)
+	}
+	// Changing model preserves PR, Plan, Access, Message, and drops model-specific options and stale effort.
+	editModel := updated
+	editModel.Run = nil
+	editModel.Model, editModel.Effort = "sonnet", ""
+	switched, err := s.Save(editModel, false, at.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if switched.Run == nil || switched.Run.PR != "12" || !switched.Run.Plan || switched.Run.Access != "ask" || switched.Run.Message != "Check carefully." || switched.Run.Options != nil {
+		t.Fatalf("model edit run: %+v", switched.Run)
+	}
+	spec = Spec(switched, "request")
+	if spec.Model != "sonnet" || spec.Effort != "" || !spec.Plan || spec.Access != "ask" || spec.Checkout.New == nil || spec.Checkout.New.PR != "12" || spec.Options != nil {
+		t.Fatalf("spec after model edit: %+v", spec)
+	}
+}

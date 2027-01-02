@@ -146,7 +146,8 @@ type ticketView struct {
 }
 
 func viewTicket(f registry.File, t proto.Ticket) ticketView {
-	v := ticketView{Number: t.Number, Title: t.Title, Column: t.Column(), Why: t.Why, Project: filepath.Base(t.Folder), Agent: t.Provider, Model: t.Model, Effort: t.Effort, Base: t.Base, Priority: t.Priority, Labels: t.Labels}
+	model, effort := t.EffectiveModelEffort()
+	v := ticketView{Number: t.Number, Title: t.Title, Column: t.Column(), Why: t.Why, Project: filepath.Base(t.Folder), Agent: t.Provider, Model: model, Effort: effort, Base: t.Base, Priority: t.Priority, Labels: t.Labels}
 	if p, ok := worktree.Resolve(f, t.Folder); ok {
 		v.Project = f.Name(p)
 	}
@@ -154,15 +155,6 @@ func viewTicket(f registry.File, t proto.Ticket) ticketView {
 		v.Order = &t.Order
 	}
 	if t.Run != nil {
-		if t.Run.Model != "" {
-			v.Model = t.Run.Model
-			if t.Run.Model != t.Model {
-				v.Effort = ""
-			}
-		}
-		if t.Run.Effort != "" {
-			v.Effort = t.Run.Effort
-		}
 		v.Plan = t.Run.Plan
 	}
 	if t.State == proto.TicketLive {

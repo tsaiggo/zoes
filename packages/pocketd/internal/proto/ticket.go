@@ -163,15 +163,58 @@ type Ticket struct {
 
 // TicketRun is the launch reviewed for a ticket, independent of its editable description.
 type TicketRun struct {
-	Model   string            `json:"model,omitempty"`
-	Effort  string            `json:"effort,omitempty"`
-	Access  string            `json:"access,omitempty"`
-	Plan    bool              `json:"plan,omitempty"`
-	Options map[string]string `json:"options,omitempty"`
-	Name    string            `json:"name,omitempty"`
-	PR      string            `json:"pr,omitempty"`
-	Local   bool              `json:"local,omitempty"`
-	Message string            `json:"message,omitempty"`
+	Model          string            `json:"model,omitempty"`
+	Effort         string            `json:"effort,omitempty"`
+	ModelOverride  bool              `json:"modelOverride,omitempty"`
+	EffortOverride bool              `json:"effortOverride,omitempty"`
+	Access         string            `json:"access,omitempty"`
+	Plan           bool              `json:"plan,omitempty"`
+	Options        map[string]string `json:"options,omitempty"`
+	Name           string            `json:"name,omitempty"`
+	PR             string            `json:"pr,omitempty"`
+	Local          bool              `json:"local,omitempty"`
+	Message        string            `json:"message,omitempty"`
+}
+
+// EffectiveModelEffort returns the model and effort t launches with, applying
+// explicit per-run overrides (including an explicit empty choice) over t's saved picks.
+func (t Ticket) EffectiveModelEffort() (model, effort string) {
+	model, effort = t.Model, t.Effort
+	if r := t.Run; r != nil {
+		if r.ModelOverride || r.Model != "" {
+			model = r.Model
+			if model != t.Model {
+				effort = ""
+			}
+		}
+		if r.EffortOverride || r.Effort != "" {
+			effort = r.Effort
+		}
+	}
+	return model, effort
+}
+
+// AfterSettingsChange returns a copy of r preserving unrelated launch settings
+// (checkout, plan, access, message) while clearing stale model/effort overrides
+// and model-specific options after a ticket's saved model or effort changed.
+func (r *TicketRun) AfterSettingsChange(was, next Ticket) *TicketRun {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	switch {
+	case was.Model != next.Model:
+		out.Model, out.ModelOverride = "", false
+		out.Effort, out.EffortOverride = "", false
+		out.Options = nil
+	case was.Effort != next.Effort:
+		out.Effort, out.EffortOverride = "", false
+		if (out.ModelOverride || out.Model != "") && out.Model != next.Model {
+			out.Model, out.ModelOverride = "", false
+			out.Options = nil
+		}
+	}
+	return &out
 }
 
 func (r *TicketRun) valid() bool {
@@ -306,12 +349,19 @@ func decodeTicket(raw json.RawMessage, dst **Ticket) bool {
 		return false
 	}
 	if run, has := f["run"]; has {
-		if _, ok := strictObject(run, "model", "effort", "access", "plan", "options", "name", "pr", "local", "message"); !ok {
+		rf, ok := strictObject(run, "model", "effort", "access", "plan", "options", "name", "pr", "local", "message")
+		if !ok {
 			return false
 		}
 		t.Run = &TicketRun{}
 		if json.Unmarshal(run, t.Run) != nil {
 			return false
+		}
+		if _, set := rf["model"]; set {
+			t.Run.ModelOverride = true
+		}
+		if _, set := rf["effort"]; set {
+			t.Run.EffortOverride = true
 		}
 	}
 	if !t.Valid() {

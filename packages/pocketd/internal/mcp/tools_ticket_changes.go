@@ -43,27 +43,29 @@ func (p ticketLaunch) startRun(c *Call, t proto.Ticket) (*proto.TicketRun, error
 	if kind == nil {
 		return nil, fail(orch.CodeInvalid, "Unknown agent "+t.Provider)
 	}
-	run := proto.TicketRun{Model: t.Model, Effort: t.Effort}
+	var run proto.TicketRun
 	if t.Run != nil {
 		run = *t.Run
-		run.Model = cmp.Or(run.Model, t.Model)
-		if run.Model == t.Model {
-			run.Effort = cmp.Or(run.Effort, t.Effort)
-		}
 	}
+	curModel, _ := t.EffectiveModelEffort()
 	if p.Model != nil {
-		if *p.Model != run.Model && p.Effort == nil {
-			run.Effort = ""
+		nextModel := strings.TrimSpace(*p.Model)
+		if nextModel != curModel && p.Effort == nil {
+			run.Effort, run.EffortOverride = "", true
 		}
-		run.Model = *p.Model
+		run.Model, run.ModelOverride = nextModel, true
+		if nextModel != curModel {
+			run.Options = nil
+		}
 	}
 	if p.Effort != nil {
-		run.Effort = *p.Effort
+		run.Effort, run.EffortOverride = strings.TrimSpace(*p.Effort), true
 	}
 	if p.Plan != nil {
 		run.Plan = *p.Plan
 	}
-	if err := launch.ValidSwitch(t.Provider, run.Model, run.Effort); err != nil {
+	effModel, effEffort := (proto.Ticket{Provider: t.Provider, Model: t.Model, Effort: t.Effort, Run: &run}).EffectiveModelEffort()
+	if err := launch.ValidSwitch(t.Provider, effModel, effEffort); err != nil {
 		return nil, fail(orch.CodeInvalid, err.Error())
 	}
 	if run.Plan && !kind.Plan {
@@ -214,8 +216,11 @@ func (p ticketEdits) save(c *Call, edit board.Editor, was proto.Ticket, folder s
 	if err := launch.ValidSwitch(t.Provider, t.Model, t.Effort); err != nil {
 		return t, fail(orch.CodeInvalid, err.Error())
 	}
-	if t.Folder != was.Folder || t.Provider != was.Provider || t.Model != was.Model || t.Effort != was.Effort || t.Base != was.Base {
+	switch {
+	case t.Folder != was.Folder || t.Provider != was.Provider || t.Base != was.Base:
 		t.Run = nil
+	case t.Model != was.Model || t.Effort != was.Effort:
+		t.Run = t.Run.AfterSettingsChange(was, t)
 	}
 	if p.Start {
 		run, err := p.startRun(c, t)
