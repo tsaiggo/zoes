@@ -69,6 +69,7 @@ pub(crate) enum Menu {
     Card { id: String, at: Point<Pixels>, sub: Option<Field> },
     Status { id: String, at: Point<Pixels> },
     Display,
+    HiddenColumns { drag_trigger: Option<Bounds<Pixels>> },
     Filter,
     FilterIn(FilterCat),
     FilterVerb(FilterCat),
@@ -210,8 +211,6 @@ pub struct Board {
     /// Columns folded away by hand.
     tucked: [bool; COLS.len()],
     collapsed: [bool; COLS.len()],
-    /// Empty columns opened by hand; the others fold until a ticket lands in them.
-    unfolded: [bool; COLS.len()],
     /// The list's sections showing only their heads.
     folded: [bool; COLS.len()],
     props: Props,
@@ -289,7 +288,6 @@ impl Board {
             away: Vec::new(),
             tucked: Default::default(),
             collapsed: Default::default(),
-            unfolded: Default::default(),
             folded: Default::default(),
             props: Props::default(),
             searching: false,
@@ -1034,6 +1032,7 @@ impl Desktop {
             model_names,
             model_menu,
             menu_efforts,
+            beside: self.lead_width(cx),
             detail: self.board_detail(b.detail_ticket_id()),
         }
     }

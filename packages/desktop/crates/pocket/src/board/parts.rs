@@ -146,7 +146,7 @@ pub(super) fn tag(label: &str, color: Hsla) -> Div {
         .text_color(TEXT_BODY)
         .whitespace_nowrap()
         .child(label_dot(color))
-        .child(label.to_string())
+        .child(div().min_w_0().truncate().child(label.to_string()))
 }
 
 /// A ticket's project: a folder and its name.

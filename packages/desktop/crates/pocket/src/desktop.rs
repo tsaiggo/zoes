@@ -33,7 +33,7 @@ use crate::fleet::Fleet;
 use crate::git_ui::changes::Changes;
 use crate::git_ui::commit::Commits;
 use crate::git_ui::diff::{At, DiffState};
-use crate::git_ui::gh_accounts::GhAccounts;
+use crate::git_ui::github::Github;
 use crate::git_ui::graph::Graph;
 use crate::git_ui::pull_request::PrSide;
 use crate::git_ui::pull_requests::PullRequests;
@@ -97,7 +97,7 @@ pub struct Desktop {
     pub(crate) chats: ChatState,
     pub(crate) changes: Entity<Changes>,
     pub(crate) prs: PullRequests,
-    pub(crate) gh_accounts: GhAccounts,
+    pub(crate) github: Github,
     pub(crate) pr: Entity<PrSide>,
     pub(crate) graph: Entity<Graph>,
     pub(crate) commit: Commits,
@@ -160,13 +160,14 @@ impl Desktop {
         let sidebar = cx.new(|cx| Sidebar::new(store.agent_skips.clone(), window, cx));
         let sidebar_subs = Self::sidebar_subs(&sidebar, window, cx);
         let aside = crate::sidebar::State::new(&store);
-        let settings = cx.new(|cx| Settings::new(&store, window, cx));
+        let speech = cx.new(|cx| crate::speech::Speech::new(&store.dictation, store.home(), cx));
+        let settings = cx.new(|cx| Settings::new(&store, speech.clone(), window, cx));
         let settings_subs = [cx.subscribe_in(&settings, window, Self::on_settings_event), cx.observe(&settings, |_, _, cx| cx.notify())];
         let (fleet, fleet_subs) = Fleet::new(window, cx);
         let (chips, chips_subs) = Chips::new(window, cx);
         let chat = cx.new(|cx| ChatComposer::new(window, cx));
         let chat_subs = [cx.subscribe_in(&chat, window, Self::on_chat_event), cx.observe(&chat, |_, _, cx| cx.notify())];
-        let (chats, chats_subs) = ChatState::new(window, cx);
+        let (chats, chats_subs) = ChatState::new(speech, window, cx);
         let workspaces = cx.new(|_| Workspaces::default());
         let creates = cx.new(|_| Creates::default());
         let panels = cx.new(|cx| Panels::new(workspaces.clone(), creates.clone(), cx));
@@ -184,7 +185,8 @@ impl Desktop {
         let explorer_subs = cx.subscribe_in(&explorer, window, Self::on_explorer_event);
         let pr = cx.new(|cx| PrSide::new(window, cx));
         let pr_subs = [cx.subscribe_in(&pr, window, Self::on_pr_event), cx.observe(&pr, |_, _, cx| cx.notify())];
-        let toasts = cx.new(|cx| Toasts::new(pr.clone(), cx));
+        let (github, github_subs) = Github::new(window, cx);
+        let toasts = cx.new(|cx| Toasts::new([pr.clone(), github.triage.read(cx).pr.clone()], cx));
         let toasts_subs = [cx.subscribe_in(&toasts, window, Self::on_toasts_event), cx.observe(&toasts, |_, _, cx| cx.notify())];
         let new_form = cx.new(|cx| new_session::NewForm::new(window, cx));
         let new_subs = Self::watch_new_form(&new_form, window, cx);
@@ -303,6 +305,7 @@ impl Desktop {
         _subs.push(add_to_subs);
         _subs.extend(geometry_subs);
         _subs.extend(automations_subs);
+        _subs.extend(github_subs);
         _subs.push(board_start);
         _subs.push(shortcut_record);
         _subs.push(board_subs);
@@ -337,7 +340,7 @@ impl Desktop {
             chats,
             changes,
             prs: PullRequests::default(),
-            gh_accounts: GhAccounts::default(),
+            github,
             pr,
             graph,
             commit: Commits::default(),
@@ -596,6 +599,7 @@ impl Desktop {
             || self.row_menu.is_some()
             || self.changes.read(cx).menu_open()
             || self.pr.read(cx).menu_open()
+            || self.github.triage.read(cx).menu_open(cx)
             || self.sidebar.read(cx).menu_open(cx)
             || self.automations.read(cx).menu_open()
             || self.explorer.read(cx).menu_open()
@@ -615,6 +619,7 @@ impl Desktop {
         self.row_menu = None;
         self.changes.update(cx, |c, cx| c.shut_menus(cx));
         self.pr.update(cx, |p, cx| p.shut_menus(cx));
+        self.github.triage.update(cx, |t, cx| t.shut_menus(cx));
         self.sidebar.update(cx, |s, cx| s.shut_menus(cx));
         self.automations.update(cx, |a, cx| a.shut_menu(cx));
         self.board.update(cx, |b, _| b.close_menu());
@@ -977,6 +982,7 @@ impl Render for Desktop {
                     || this.session_panel_escape(window, cx)
                     || this.delegated_escape(window, cx)
                     || this.escape_unzooms(window, cx) && this.panels.update(cx, |p, cx| p.unzoom(cx))
+                    || this.overlay.is_none() && this.cancel_pr_review(window, cx)
                 {
                     cx.notify();
                 } else if this.overlay.as_ref().is_some_and(|o| *o != Overlay::Palette) {

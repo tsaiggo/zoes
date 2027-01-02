@@ -22,6 +22,7 @@ agents = { path = "crates/agents" }
 channel = { path = "crates/channel" }
 chat = { path = "crates/chat" }
 device = { path = "crates/device" }
+dictation = { path = "crates/dictation" }
 daemon = { path = "crates/daemon" }
 git = { path = "crates/git" }
 handoff = { path = "crates/handoff" }
@@ -113,6 +114,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"
+# github.com/dkaraush/tinyasr at c2e03f2, vendored: the models in its repo make a git dependency a 2 GB clone, and the only
+# version on crates.io (0.1.0) is still GPL-3.0.
+tinyasr = { path = "vendor/tinyasr" }
 tree-sitter-dockerfile-updated = "0.2.0"
 tree-sitter-javascript = "0.23.1"
 # Zed's SCSS extension's grammar, at the commit it pins; not on crates.io.
@@ -189,6 +193,7 @@ gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
 # It also keeps a Markdown selection painted when gpui-fast redraws the text alone, as on a pointer move; drop once upstream does.
 # It also scrolls a `TextViewState` back to where its text was left once that text is parsed, where `list_state` clamps to the blocks parsed so far; upstream has no equivalent.
 # It also measures an auto-growing textarea by counting rows up to its cap, where each width the layout tried wrapped the whole text again; drop once upstream does.
+# It also adds `resume_undo_group`, so words dictated one hearing after another undo as one step; upstream has no equivalent.
 gpui-base = { path = "vendor/gpui-base" }
 # gpui-fast-wgpu 0.1.24 drawing a texture the app hands over (`Window::paint_texture`, a surface on Linux), inside rounded
 # clips too, and sharing its device, so the in-app browser's Chromium frames stay on the GPU; upstream has no equivalent.
@@ -204,6 +209,10 @@ split-debuginfo = "packed"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Its threaded kernels wrap an offset below zero and back, which panics with the checks on.
+[profile.dev.package.tinyasr]
+overflow-checks = false
 
 # chat's five-thousand-item refold test takes three minutes on CI unoptimized.
 [profile.dev.package.chat]

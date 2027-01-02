@@ -74,6 +74,8 @@ pub(crate) struct Side {
     pub(crate) model_menu: Option<ModelMenu>,
     /// Populated only while a card menu is open.
     pub(crate) menu_efforts: Vec<String>,
+    /// Width taken by the sidebar beside the Board.
+    pub(crate) beside: f32,
 }
 
 pub(crate) struct Detail {

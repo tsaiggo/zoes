@@ -23,14 +23,21 @@
 // FIXTURE_FAILED_ERROR=<text> is the error a failed session ends with, in place of "exit 1".
 // FIXTURE_INSPECT_MS=<ms> delays each worktree.inspect reply, as git over a big tree does.
 // FIXTURE_NO_AUTOMATIONS=1 sends no automations and no runs, as on a first launch.
-// Voice dictation: voice.check succeeds and voice.stop answers $FIXTURE_VOICE_TEXT (default "Refactor the login handler to use OAuth"),
-// voice.start after $FIXTURE_VOICE_START_MS (default 300). FIXTURE_VOICE=off fails the check as a machine without a Claude.ai or ChatGPT login does;
-// FIXTURE_VOICE=fail fails voice.start as a silent microphone does. Each voice op is logged to pocketd-frames-voice.jsonl.
+// Dictation: mic.start answers after $FIXTURE_MIC_START_MS (default 300), then mic.heard and mic.stop hand over the 16 kHz mono wav at
+// $FIXTURE_MIC_WAV (silence without one) as fast as it plays. FIXTURE_MIC=fail refuses mic.start; =silent answers mic.stop as a muted mic does;
+// =lost fails mic.stop after its sound was heard; =cut fails the first mic.heard after 4s, and stays busy until mic.cancel or mic.stop.
+// Each mic op is logged to pocketd-frames-mic.jsonl.
+// FIXTURE_DICTATION=<folder of unpacked models> starts with those here for $FIXTURE_DICTATION_LANGS (default vi,en);
+// FIXTURE_DICTATION_UNMET=1 leaves the first dictation still to say which language it was written in.
+// DICTATION_SOURCE=http://127.0.0.1:<port> has the app download from this fixture, which serves the .gz models in $FIXTURE_DICTATION_FILES at
+// $FIXTURE_DICTATION_RATE bytes a second (unlimited without) and hangs up once after $FIXTURE_DICTATION_DROP bytes, refusing for
+// $FIXTURE_DICTATION_DOWN_MS (default 0) after that.
 // FIXTURE_NO_HOSTS=1 leaves out hosts.v1, as a pocketd older than the hosts move, with devbox saved in desktop.json.
 // FIXTURE_HOST_FILES=1 runs devbox's own pocketd on its socket, answering status, the file reads the host finder makes, file writes and git in its
 // repositories; devbox's app-ios is a project, the twin of this Mac's, and 10.0.4.12 (retrying) holds one called api.
 // With FIXTURE_HOST_FILES, devbox's git holds a clone unanswered, as one over a slow link would; FIXTURE_CLONE_DONE=1 lets it succeed.
 // FIXTURE_HOST_DELAY_MS delays each of devbox's replies, as a host over a real link answers.
+// FIXTURE_HOST_TREES=slow|dropped has devbox take 20s to answer "git worktree list", or drop the connection at each; its pocketd still lists them at once.
 // FIXTURE_HOST_AGENTS=1 (with FIXTURE_HOST_FILES) also serves devbox's agent websocket, logged to pocketd-frames-devbox-ws.jsonl: a create there
 // starts an agent and echoes its prompt. devbox lists no terminals, so its chat doesn't open.
 // FIXTURE_HOST_BROWSER=1 (with FIXTURE_HOST_AGENTS and FIXTURE_ONE_SIDEBAR) has devbox's agent "search" use the desktop's browser once its chat is on
@@ -114,11 +121,58 @@
 // FIXTURE_LONG_REPLY=1 answers a prompt starting "Explain" with a reply taller than the pane, streamed over 9s.
 // FIXTURE_CLOUD=in|out|failed|kicked: signed in (default), signed out, signed out after a failed sign-in, or signed out by another device at 09:12.
 // The "agents" and "agents-chat" scenarios' pocketd says all ten agents are installed; any other names none, as one older than the eight new ones.
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createConnection, createServer, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
+import { LONG_REPO, SHORT_REPO } from "./gh-prs-worst";
 import { PDFS } from "./pdfs";
 import { QUIET } from "./quiet";
+
+let recording = { at: 0, given: 0 };
+let [micBusy, micCut] = [false, false];
+const spoken = process.env.FIXTURE_MIC_WAV && process.env.FIXTURE_MIC !== "silent" ? wavData(readFileSync(process.env.FIXTURE_MIC_WAV)) : Buffer.alloc(0);
+
+function wavData(wav: Buffer) {
+  for (let at = 12; at + 8 <= wav.length; at += 8 + wav.readUInt32LE(at + 4) + (wav.readUInt32LE(at + 4) % 2))
+    if (wav.toString("latin1", at, at + 4) === "data") return wav.subarray(at + 8, at + 8 + wav.readUInt32LE(at + 4));
+  throw new Error("no data chunk in $FIXTURE_MIC_WAV");
+}
+
+// The sound since it was last asked for: the wav, then silence.
+function heard() {
+  const until = Math.floor(((Date.now() - recording.at) * 16000) / 1000) * 2;
+  const pcm = Buffer.alloc(until - recording.given);
+  spoken.copy(pcm, 0, Math.min(recording.given, spoken.length), Math.min(until, spoken.length));
+  recording.given = until;
+  return pcm;
+}
+
+if (process.env.DICTATION_SOURCE?.startsWith("http://127.0.0.1:")) {
+  const files = process.env.FIXTURE_DICTATION_FILES ?? "";
+  const rate = Number(process.env.FIXTURE_DICTATION_RATE ?? 0);
+  let [served, drop, down] = [0, Number(process.env.FIXTURE_DICTATION_DROP ?? Infinity), 0];
+  createHttpServer(async (req, res) => {
+    if (Date.now() < down) return void req.socket.destroy();
+    const whole = readFileSync(join(files, basename(req.url ?? "")));
+    const from = Number(req.headers.range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
+    res.writeHead(from ? 206 : 200, { "content-length": whole.length - from, ...(from && { "content-range": `bytes ${from}-${whole.length - 1}/${whole.length}` }) });
+    const step = rate ? Math.ceil(rate / 10) : 1 << 20;
+    for (let at = from; at < whole.length; ) {
+      const chunk = whole.subarray(at, at + Math.min(step, drop - served));
+      if (!chunk.length) {
+        [drop, down] = [Infinity, Date.now() + Number(process.env.FIXTURE_DICTATION_DOWN_MS ?? 0)];
+        return void req.socket.destroy();
+      }
+      res.write(chunk);
+      served += chunk.length;
+      at += chunk.length;
+      if (rate) await Bun.sleep(100);
+      if (req.socket.destroyed) return;
+    }
+    res.end();
+  }).listen(Number(new URL(process.env.DICTATION_SOURCE).port), "127.0.0.1");
+}
 
 // In the order every list shows them, as agents::providers::ALL holds them.
 const PROVIDER_IDS = ["claude", "codex", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity", "copilot", "kimi", "cline", "vibe"] as const;
@@ -212,6 +266,15 @@ Object.assign(SCENARIOS, QUIET);
 
 const [name, arg] = process.argv.slice(2);
 const ONE_SIDEBAR = !!process.env.FIXTURE_ONE_SIDEBAR;
+const GH_PRS = !!process.env.FIXTURE_GH_PRS;
+const ORIGIN_OWNER = ONE_SIDEBAR ? "mingo023" : GH_PRS ? "acme" : "";
+function projectOrigin(path: string) {
+  const name = basename(path);
+  if (process.env.FIXTURE_GH_PRS === "worst" && (name === "app-android" || name === "app-ios")) {
+    return `git@github.com:${name === "app-android" ? LONG_REPO : SHORT_REPO}.git`;
+  }
+  return `git@github.com:${ORIGIN_OWNER}/${name}.git`;
+}
 if (ONE_SIDEBAR) {
   process.env.FIXTURE_HOST_FILES = "1";
   process.env.FIXTURE_HOST_AGENTS = "1";
@@ -391,10 +454,14 @@ if (process.env.FIXTURE_IDLE) for (const a of scenario.agents) a.status = "idle"
 
 // FIXTURE_GH_STUB=1 puts a `gh` on this Mac's login-shell PATH: one account, `pr view` always refused (so the PRs a capture step set stay), and
 // comment, create, merge, ready and graphql mutations succeed. Each call is appended to <home>/gh.log, argv then the working directory.
+// FIXTURE_GH_PRS=1 (implies it) has two accounts and the pull requests of gh-prs.ts behind that `gh`, and gives this Mac's projects acme/<name> as origin. FIXTURE_GH_NO_DIFF=1 has it refuse every diff, FIXTURE_GH_NO_VIEW=1 every pull request's page.
+// FIXTURE_GH_PRS=worst has it list what strains the page, =none nothing; FIXTURE_GH_DELAY=<ms> holds each of its answers but `auth` that long.
+const ghKnobs = ["PRS", "NO_DIFF", "NO_VIEW", "DELAY"].map((k) => `FIXTURE_GH_${k}=${process.env[`FIXTURE_GH_${k}`] ?? ""}`).join(" ");
 const mergedTrees = scenario.agents.filter((a) => a.merged).map((a) => treePath(a.repo, a.branch!));
-if (process.env.FIXTURE_GH_STUB || mergedTrees.length) {
+if (process.env.FIXTURE_GH_STUB || GH_PRS || mergedTrees.length) {
   const script = `#!/bin/sh
 echo "$* (in $PWD)" >> "$HOME/gh.log"
+${GH_PRS ? `[ "$1" = --version ] || ${ghKnobs} exec "${process.execPath}" "${join(import.meta.dir, "gh-prs.ts")}" "$@"` : ""}
 case "$1 $2" in
   "--version "*) echo "gh version 2.81.0 (2026-01-01)";;
   "auth status") printf 'github.com\\n  ✓ Logged in to github.com account me (keyring)\\n  - Active account: true\\n';;
@@ -536,14 +603,15 @@ const sections = () => scenario.groups && {
 };
 const BACK_THREAD = "/home/dev/.zoes/sessions/calm-river";
 const lostThreads = process.env.FIXTURE_LOST_HOST ? ["savvy-crane", "calm-river"].map((t) => `//5f0c1d9e7a3b2846/home/dev/.zoes/sessions/${t}`) : [];
-write(join(pocket, "desktop.json"), JSON.stringify({ agents: process.env.FIXTURE_PROVIDER ? { default: process.env.FIXTURE_PROVIDER } : undefined, projects: [...scenario.repos.map(repoPath), ...hostProjects, ...lostThreads], scratch: lostThreads, forgotten: process.env.FIXTURE_BACK_HOST ? { [`//devbox${BACK_THREAD}`]: "", "//devbox/home/dev/code/app-android-search": "//devbox/home/dev/code/app-android" } : {}, origins: ONE_SIDEBAR ? Object.fromEntries([...scenario.repos.map(repoPath), ...hostProjects].map(p => [p, `git@github.com:mingo023/${p.split("/").at(-1)}.git`])) : undefined, children: children.map((c) => [c.id, c.parent]), sections: sections(), collapsed: scenario.collapsed?.map(repoPath), repos: process.env.FIXTURE_HOST_GH ? { "//devbox/home/dev/code/app-ios": { gh_account: "work" } } : {}, tracked, hosts: legacyHosts, first_launch: process.env.FIXTURE_FIRST_LAUNCH ? Number(process.env.FIXTURE_FIRST_LAUNCH) : undefined, appearance: process.env.FIXTURE_BACKGROUND ? { background: process.env.FIXTURE_BACKGROUND } : undefined }));
+if (process.env.FIXTURE_DICTATION) cpSync(process.env.FIXTURE_DICTATION, join(pocket, "dictation"), { recursive: true, mode: constants.COPYFILE_FICLONE });
+write(join(pocket, "desktop.json"), JSON.stringify({ dictation: process.env.FIXTURE_DICTATION ? { langs: (process.env.FIXTURE_DICTATION_LANGS ?? "vi,en").split(","), met: !process.env.FIXTURE_DICTATION_UNMET } : undefined, agents: process.env.FIXTURE_PROVIDER ? { default: process.env.FIXTURE_PROVIDER } : undefined, projects: [...scenario.repos.map(repoPath), ...hostProjects, ...lostThreads], scratch: lostThreads, forgotten: process.env.FIXTURE_BACK_HOST ? { [`//devbox${BACK_THREAD}`]: "", "//devbox/home/dev/code/app-android-search": "//devbox/home/dev/code/app-android" } : {}, origins: ORIGIN_OWNER ? Object.fromEntries([...scenario.repos.map(repoPath), ...hostProjects].map(p => [p, projectOrigin(p)])) : undefined, children: children.map((c) => [c.id, c.parent]), sections: sections(), collapsed: scenario.collapsed?.map(repoPath), repos: process.env.FIXTURE_HOST_GH ? { "//devbox/home/dev/code/app-ios": { gh_account: "work" } } : {}, tracked, hosts: legacyHosts, first_launch: process.env.FIXTURE_FIRST_LAUNCH ? Number(process.env.FIXTURE_FIRST_LAUNCH) : undefined, appearance: process.env.FIXTURE_BACKGROUND ? { background: process.env.FIXTURE_BACKGROUND } : undefined }));
 
 // As pocketd's registry: the projects it holds, by path, each with the id it minted.
 const registered = new Map<string, { id: string; repo: Record<string, unknown> }>(
   [...scenario.repos.map(repoPath), join(home, "code", "app-extra"), ...(process.env.FIXTURE_THREAD ? [threadPath] : [])].map((path, i) => [path, { id: `p${i + 1}`, repo: {} }]),
 );
 const registrySettings = { git: { remote: "", commit_all: null, force_with_lease: false }, access: "", worktree_root: "" };
-const registryList = () => JSON.stringify({ type: "registry.list", projects: [...registered].map(([path, p]) => ({ id: p.id, path, repo: p.repo, ...(ONE_SIDEBAR ? { origin: `git@github.com:mingo023/${path.split("/").at(-1)}.git` } : {}) })), tracked, settings: registrySettings });
+const registryList = () => JSON.stringify({ type: "registry.list", projects: [...registered].map(([path, p]) => ({ id: p.id, path, repo: p.repo, ...(ORIGIN_OWNER ? { origin: projectOrigin(path) } : {}) })), tracked, settings: registrySettings });
 const registryVerb = (f: { type: string; path?: string; repo?: Record<string, unknown>; settings?: typeof registrySettings; tracked?: boolean }) => {
   if (f.type === "project.add" && f.path && !registered.has(f.path)) registered.set(f.path, { id: `p${registered.size + 1}`, repo: f.repo ?? {} });
   else if (f.type === "project.remove" && f.path) registered.delete(f.path);
@@ -1286,6 +1354,7 @@ function statsReading(host: string, procs: boolean) {
 const conns = new Set<Socket>();
 let spawned = 0;
 let claudeUsage = !process.env.FIXTURE_CLAUDE_USAGE_OFF;
+let spread = false;
 const reports = new Map<string, object | undefined>(claudeUsage ? ACCOUNTS.filter(a => a.provider === "claude").map(a => [a.id, "usage" in a ? a.usage : undefined] as const) : []);
 const limits = (session: number, week: number) => ({ ...usage(session, week), models: [{ name: "Sonnet", percent: 32, resetsAt: now + 4 * 1440 * MIN }], extraAvailable: true });
 const backups: Record<string, { provider: string; model: string; effort?: string }[]> = {};
@@ -1306,15 +1375,16 @@ const ops = (c: Socket, first: Buffer) => {
       if (op.op === "status") reply({ ev: "status", status: { hostId: CLOUD_SESSIONS ? "fixture" : undefined, os: "darwin", caps: ["stats.v1"] } });
       if (op.op === "stats") reply({ ev: "stats", id: op.id, stats: statsReading("here", !!op.procs) });
       if (op.op === "accounts" && accountsFails-- > 0) reply({ ev: "error", error: "pocketd is starting" });
-      else if (["accounts", "accounts.usage", "accounts.claudeusage", "accounts.backups"].includes(op.op)) {
+      else if (["accounts", "accounts.usage", "accounts.claudeusage", "accounts.spread", "accounts.backups"].includes(op.op)) {
         if (op.op === "accounts.backups") Object.assign(backups, op.backups);
+        if (op.op === "accounts.spread") spread = op.text === "on";
         if (op.op === "accounts.claudeusage") {
           claudeUsage = op.text === "on";
           if (!claudeUsage) reports.clear();
           else reports.set(op.id || "builtin", limits(23, 51));
         }
         const accounts = ACCOUNTS.map(a => a.provider !== "claude" ? a : { ...a, usage: reports.get(a.id) });
-        reply({ ev: "accounts", accounts, autoSwitch: true, claudeUsage, backups });
+        reply({ ev: "accounts", accounts, autoSwitch: true, claudeUsage, spread, backups });
       }
       if (op.op === "attach") reply({ ev: "snapshot", id: op.id, cols: 140, rows: ROWS, data: Buffer.from(screen(op.id)).toString("base64") });
       if (op.op === "accounts.signin") {
@@ -1323,17 +1393,26 @@ const ops = (c: Socket, first: Buffer) => {
         reply({ ev: "spawned", id, text: op.id || "added" });
         announce();
       }
-      if (typeof op.op === "string" && op.op.startsWith("voice.")) {
-        if (process.env.FIXTURE_LOG) appendFileSync(process.env.FIXTURE_LOG.replace(/\.jsonl$/, "-voice.jsonl"), JSON.stringify(op) + "\n");
-        const voice = process.env.FIXTURE_VOICE;
-        if (op.op === "voice.check")
-          reply(voice === "off" ? { ev: "error", error: "Sign in to Claude Code with a Claude.ai account to use voice\nSign in to Codex with ChatGPT to use voice" } : { ev: "ok" });
-        else if (op.op === "voice.start")
-          setTimeout(() => reply(voice === "fail" ? { ev: "error", error: "No audio detected from microphone." } : { ev: "ok" }), Number(process.env.FIXTURE_VOICE_START_MS ?? 300));
-        else if (op.op === "voice.stop") reply({ ev: "ok", text: process.env.FIXTURE_VOICE_TEXT ?? "Refactor the login handler to use OAuth" });
-        else reply({ ev: "ok" });
+      if (typeof op.op === "string" && op.op.startsWith("mic.")) {
+        if (process.env.FIXTURE_LOG) appendFileSync(process.env.FIXTURE_LOG.replace(/\.jsonl$/, "-mic.jsonl"), JSON.stringify(op) + "\n");
+        const mic = process.env.FIXTURE_MIC;
+        if (mic === "cut" && op.op === "mic.start" && micBusy) reply({ ev: "error", error: "Another chat is being dictated to" });
+        else if (mic === "cut" && op.op === "mic.heard" && !micCut && Date.now() - recording.at > 4000) {
+          micCut = true;
+          reply({ ev: "error", error: "pocketd stopped answering." });
+        } else if (op.op === "mic.start") {
+          micBusy = true;
+          setTimeout(() => {
+            recording = { at: Date.now(), given: 0 };
+            reply(mic === "fail" ? { ev: "error", error: "Zoes may not use the microphone." } : { ev: "ok" });
+          }, Number(process.env.FIXTURE_MIC_START_MS ?? 300));
+        } else if (op.op === "mic.stop" && mic === "silent") reply({ ev: "error", error: "Your microphone is silent." });
+        else if (op.op === "mic.stop" && mic === "lost") reply({ ev: "error", error: "pocketd stopped answering." });
+        else if (op.op === "mic.cancel") reply({ ev: "ok" });
+        else reply({ ev: "ok", data: heard().toString("base64") });
+        if (op.op === "mic.stop" || op.op === "mic.cancel") micBusy = false;
       }
-      if (process.env.FIXTURE_LOG && ["input", "resize", "spawn", "close", "accounts.signin", "accounts", "accounts.usage", "accounts.claudeusage", "accounts.backups"].includes(op.op))
+      if (process.env.FIXTURE_LOG && ["input", "resize", "spawn", "close", "accounts.signin", "accounts", "accounts.usage", "accounts.claudeusage", "accounts.spread", "accounts.backups"].includes(op.op))
         appendFileSync(process.env.FIXTURE_LOG.replace(/\.jsonl$/, "-terminals.jsonl"), JSON.stringify({ ...op, ...(op.data && { data: Buffer.from(op.data, "base64").toString("latin1") }) }) + "\n");
       // A new terminal (a split, a new tab) is a shell with a prompt; input is echoed back as output.
       if (op.op === "spawn") {
@@ -1630,6 +1709,12 @@ if (process.env.FIXTURE_HOST_FILES) {
           reply({ ev: "exec", code, stdout: Buffer.from(stdout).toString("base64"), stderr: Buffer.from(stderr).toString("base64") });
         } else if (op.op === "exec") {
           const out = hostGit(op.argv);
+          const listing = op.argv.includes("worktree") && op.argv.includes("list");
+          if (listing && process.env.FIXTURE_HOST_TREES === "dropped") return c.destroy();
+          if (listing && process.env.FIXTURE_HOST_TREES === "slow") {
+            setTimeout(() => send({ ev: "exec", stdout: Buffer.from(out ?? "").toString("base64") }), 20_000);
+            continue;
+          }
           reply(out === null ? { ev: "exec", code: 128, stderr: Buffer.from("fatal: not a git repository\n").toString("base64") } : { ev: "exec", stdout: Buffer.from(out).toString("base64") });
         } else if (ONE_SIDEBAR && op.op === "attach") reply({ ev: "snapshot", cols: 140, rows: ROWS, data: "" });
         else if (ONE_SIDEBAR && ["detach", "resize"].includes(op.op)) reply({});
